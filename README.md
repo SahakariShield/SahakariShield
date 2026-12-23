@@ -188,7 +188,7 @@ All benchmarks run on a deterministic seeded synthetic dataset (**200-member SAC
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/<your-org>/SahakariShield.git
+git clone https://github.com/SahakariShield/SahakariShield.git
 cd SahakariShield
 ```
 
