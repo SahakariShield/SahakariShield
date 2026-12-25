@@ -1,0 +1,544 @@
+"use client";
+
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import {
+  ShieldCheck,
+  ArrowRight,
+  Phone,
+  Lock,
+  Sparkles,
+  User,
+  Briefcase,
+  Landmark,
+  Scale,
+  Users,
+  MapPin,
+  HelpCircle,
+  AlertTriangle,
+} from "lucide-react";
+import { apiFetch, setAuth, UserRole } from "@/lib/api";
+import {
+  getAllVerifiedCoops,
+  getVerifiedCoop,
+  VerifiedCoop,
+} from "@/lib/coops";
+import { useLanguage } from "@/lib/i18n";
+
+interface DemoPersona {
+  role: UserRole;
+  label_ne: string;
+  label_en: string;
+  name_ne: string;
+  name_en: string;
+  phone: string;
+  email: string;
+  coop_slug: string;
+  redirect: string;
+  note_ne: string;
+  note_en: string;
+  icon: typeof User;
+}
+
+const DEMO_PERSONAS: DemoPersona[] = [
+  {
+    role: "DEPOSITOR",
+    label_ne: "बचतकर्ता",
+    label_en: "Depositor",
+    name_ne: "सीता तामाङ",
+    name_en: "Sita Tamang",
+    phone: "9841203040",
+    email: "sita.tamang@example.com.np",
+    coop_slug: "patan-saccos",
+    redirect: "/member",
+    note_ne: "बचत विवरण र रसिद जाँच",
+    note_en: "Savings & Receipt Check",
+    icon: User,
+  },
+  {
+    role: "MANAGER",
+    label_ne: "प्रबन्धक",
+    label_en: "Manager",
+    name_ne: "रमेश श्रेष्ठ",
+    name_en: "Ramesh Shrestha",
+    phone: "9851098765",
+    email: "manager@patansaccos.org.np",
+    coop_slug: "patan-saccos",
+    redirect: "/manager",
+    note_ne: "EMMA कानुन गेट र बैंक मिलान",
+    note_en: "EMMA Gate & Bank Recon",
+    icon: Briefcase,
+  },
+  {
+    role: "TELLER",
+    label_ne: "टेलर",
+    label_en: "Teller",
+    name_ne: "बिना महर्जन",
+    name_en: "Bina Maharjan",
+    phone: "9841556677",
+    email: "teller@patansaccos.org.np",
+    coop_slug: "patan-saccos",
+    redirect: "/manager",
+    note_ne: "नगद काउन्टर र बचत",
+    note_en: "Cash Counter & Deposits",
+    icon: Landmark,
+  },
+  {
+    role: "ASC_AUDITOR",
+    label_ne: "लेखा सुपरीवेक्षण",
+    label_en: "ASC Auditor",
+    name_ne: "हरिप्रसाद अधिकारी",
+    name_en: "Hari Prasad Adhikari",
+    phone: "9851122334",
+    email: "auditor@patansaccos.org.np",
+    coop_slug: "patan-saccos",
+    redirect: "/auditor",
+    note_ne: "लेखा जाँच र ट्याम्पर डेमो",
+    note_en: "Audit Queue & Tamper Demo",
+    icon: Scale,
+  },
+  {
+    role: "AAMA_ADMIN",
+    label_ne: "आमा समूह",
+    label_en: "Aama Samuha",
+    name_ne: "माया गुरुङ",
+    name_en: "Maya Gurung",
+    phone: "9841889900",
+    email: "admin@patanaama12.org.np",
+    coop_slug: "patan-aama-12",
+    redirect: "/manager",
+    note_ne: "पाटन वडा-१२ आमा समूह",
+    note_en: "Patan Ward-12 Women's Group",
+    icon: Users,
+  },
+];
+
+export default function VerifiedCoopLoginPage() {
+  const params = useParams();
+  const router = useRouter();
+  const { lang, setLang, t, formatLiveDateTime } = useLanguage();
+
+  const slug = typeof params?.slug === "string" ? params.slug : "";
+  const coop: VerifiedCoop | null = getVerifiedCoop(slug);
+
+  const [now, setNow] = useState<Date | null>(null);
+  const [phoneOrId, setPhoneOrId] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNow(new Date());
+    const timer = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const dt = now ? formatLiveDateTime(now) : { dateStr: "", timeStr: "" };
+
+  // ELDERLY & LOW-VISION FRIENDLY WRONG-LINK PICKER (No confusing URLs)
+  if (!coop) {
+    return (
+      <div className="min-h-screen bg-[#F5F5F0] px-4 py-10 sm:px-6">
+        <div className="mx-auto max-w-lg space-y-6">
+          {/* Language Switch */}
+          <div className="flex justify-center">
+            <div className="inline-flex items-center rounded-full border-2 border-neutral-400 bg-white p-1 text-sm font-bold">
+              <button
+                type="button"
+                onClick={() => setLang("ne")}
+                className={`rounded-full px-4 py-1.5 transition ${
+                  lang === "ne"
+                    ? "bg-[#14532D] text-white"
+                    : "text-[#111111] hover:bg-neutral-100"
+                }`}
+              >
+                नेपाली
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang("en")}
+                className={`rounded-full px-4 py-1.5 transition ${
+                  lang === "en"
+                    ? "bg-[#14532D] text-white"
+                    : "text-[#111111] hover:bg-neutral-100"
+                }`}
+              >
+                English
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-3xl border-2 border-neutral-300 bg-white p-7 text-center shadow-sm sm:p-9">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full border-2 border-[#B45309] bg-[#FFFBEB] text-[#78350F]">
+              <HelpCircle className="h-8 w-8" />
+            </div>
+
+            <h1 className="text-2xl font-extrabold text-[#111111]">
+              {t("यो सहकारी भेटिएन", "Cooperative Not Found")}
+            </h1>
+            <p className="mt-2.5 text-base leading-relaxed font-medium text-neutral-800">
+              {t(
+                "चिन्ता नलिनुहोस्। तल दिइएको सूचीबाट आफ्नो सहकारीको नाममा थिच्नुहोस्:",
+                "No worries. Tap your cooperative's name below to go to the right page:"
+              )}
+            </p>
+
+            <div className="mt-7 space-y-3.5 text-left">
+              {getAllVerifiedCoops().map((item) => (
+                <Link
+                  key={item.slug}
+                  href={`/c/${item.slug}`}
+                  className="group flex items-center justify-between gap-4 rounded-2xl border-2 border-neutral-400 bg-[#FAFAF8] p-4 transition hover:border-[#111111] hover:bg-white focus:ring-4 focus:ring-[#111111]/20 focus:outline-none"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div
+                      className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-xl font-extrabold text-white ${item.theme.logoBg}`}
+                    >
+                      {item.logo_mark}
+                    </div>
+                    <div>
+                      <p className="text-base font-extrabold text-[#111111] underline-offset-2 group-hover:underline">
+                        {lang === "ne" ? item.name_ne : item.name_en}
+                      </p>
+                      <p className="mt-0.5 flex items-center gap-1 text-sm font-medium text-neutral-700">
+                        <MapPin className="h-4 w-4 shrink-0" />
+                        {lang === "ne" ? item.address_ne : item.address_en}
+                      </p>
+                    </div>
+                  </div>
+                  <ArrowRight className="h-6 w-6 shrink-0 text-[#111111] transition group-hover:translate-x-0.5" />
+                </Link>
+              ))}
+            </div>
+
+            <p className="mt-6 flex items-center justify-center gap-1.5 text-sm font-semibold text-neutral-700">
+              <ShieldCheck className="h-4 w-4 text-[#14532D]" />
+              <span>Powered by SahakariShield</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const performLogin = async (
+    identifier: string,
+    pwd: string,
+    persona?: DemoPersona
+  ) => {
+    setError(null);
+    setLoading(persona ? persona.role : "FORM");
+
+    const targetCoop =
+      (persona ? getVerifiedCoop(persona.coop_slug) : coop) || coop;
+
+    const emailToSend =
+      persona?.email ||
+      (identifier.includes("@")
+        ? identifier
+        : "sita.tamang@example.com.np");
+
+    const res = await apiFetch<{
+      access_token: string;
+      role: UserRole;
+      coop_id: string;
+      user_name?: string;
+    }>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        email: emailToSend,
+        phone: identifier,
+        password: pwd,
+        coop_id: targetCoop.coop_id,
+      }),
+    });
+
+    if (res.ok && res.data) {
+      const role = res.data.role || persona?.role || "DEPOSITOR";
+      setAuth({
+        token: res.data.access_token,
+        role,
+        coop_id: res.data.coop_id || targetCoop.coop_id,
+        coop_slug: targetCoop.slug,
+        coop_name: targetCoop.name_en,
+        coop_name_ne: targetCoop.name_ne,
+        user_name: res.data.user_name || persona?.name_en || "Sita Tamang",
+        user_name_ne: persona?.name_ne || "सीता तामाङ",
+        phone: persona?.phone || identifier || "9841203040",
+        email: emailToSend,
+      });
+
+      const dest =
+        role === "ASC_AUDITOR"
+          ? "/auditor"
+          : role === "DEPOSITOR"
+          ? "/member"
+          : "/manager";
+      router.push(dest);
+      return;
+    }
+
+    // Seamless offline demo login when backend isn't running yet
+    if (res.status === 0) {
+      const fallbackRole: UserRole =
+        persona?.role ||
+        (targetCoop.slug === "patan-aama-12" ? "AAMA_ADMIN" : "DEPOSITOR");
+
+      setAuth({
+        token: `demo-jwt-${fallbackRole.toLowerCase()}`,
+        role: fallbackRole,
+        coop_id: targetCoop.coop_id,
+        coop_slug: targetCoop.slug,
+        coop_name: targetCoop.name_en,
+        coop_name_ne: targetCoop.name_ne,
+        user_name: persona?.name_en || "Sita Tamang",
+        user_name_ne: persona?.name_ne || "सीता तामाङ",
+        phone: persona?.phone || identifier || "9841203040",
+        email: emailToSend,
+      });
+
+      const dest =
+        persona?.redirect ||
+        (fallbackRole === "ASC_AUDITOR"
+          ? "/auditor"
+          : fallbackRole === "DEPOSITOR"
+          ? "/member"
+          : "/manager");
+      router.push(dest);
+      return;
+    }
+
+    setError(
+      res.error ||
+        t(
+          "फोन नं. वा पासवर्ड मिलेन। कृपया पुनः जाँच गरी प्रयास गर्नुहोस्।",
+          "Phone number or password did not match. Please check and try again."
+        )
+    );
+    setLoading(null);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    performLogin(phoneOrId.trim(), password);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F5F5F0] px-4 py-6 sm:px-6">
+      <div className="mx-auto max-w-4xl space-y-6">
+        {/* TOP HEADER — Crisp Black Text, High-Contrast Controls */}
+        <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 border-neutral-300 bg-white px-5 py-3.5 shadow-2xs">
+          {/* Date/Time */}
+          <div className="min-w-[150px]">
+            <p className="text-sm font-bold text-[#111111]">{dt.dateStr}</p>
+            <p className="text-xs font-semibold text-neutral-700">
+              {dt.timeStr}
+            </p>
+          </div>
+
+          {/* Language Toggle */}
+          <div className="inline-flex items-center rounded-full border-2 border-neutral-400 bg-neutral-100 p-1 text-sm font-bold">
+            <button
+              type="button"
+              onClick={() => setLang("ne")}
+              className={`rounded-full px-4 py-1 transition ${
+                lang === "ne"
+                  ? `${coop.theme.primaryBg} text-white`
+                  : "text-[#111111] hover:bg-white"
+              }`}
+            >
+              नेपाली
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang("en")}
+              className={`rounded-full px-4 py-1 transition ${
+                lang === "en"
+                  ? `${coop.theme.primaryBg} text-white`
+                  : "text-[#111111] hover:bg-white"
+              }`}
+            >
+              English
+            </button>
+          </div>
+
+          {/* Cooperative Logo Emblem */}
+          <div className="flex items-center gap-2.5">
+            <span className="hidden text-sm font-bold text-[#111111] sm:inline">
+              {lang === "ne" ? coop.short_ne : coop.short_en}
+            </span>
+            <div
+              className={`flex h-12 w-12 items-center justify-center rounded-full text-xl font-extrabold text-white ring-2 ring-neutral-300 ${coop.theme.logoBg}`}
+            >
+              {coop.logo_mark}
+            </div>
+          </div>
+        </header>
+
+        {/* MAIN LOGIN CARD — Accessible for Elderly & Color-Blind Users */}
+        <main className="mx-auto max-w-xl rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-sm sm:p-10">
+          {/* Cooperative Name + Powered by SahakariShield */}
+          <div className="text-center">
+            <h1 className="text-2xl font-extrabold tracking-tight text-[#111111] sm:text-3xl">
+              {lang === "ne" ? coop.name_ne : coop.name_en}
+            </h1>
+            <p className="mt-2 flex items-center justify-center gap-1.5 text-sm font-semibold text-neutral-700">
+              <ShieldCheck className={`h-4 w-4 ${coop.theme.accentText}`} />
+              <span>
+                Powered by{" "}
+                <strong className="text-[#111111]">SahakariShield</strong> •{" "}
+                {lang === "ne" ? coop.address_ne : coop.address_en}
+              </span>
+            </p>
+          </div>
+
+          {/* Warm, High-Contrast Namaste Box */}
+          <div
+            className={`my-7 rounded-2xl border-2 px-5 py-4 text-center ${coop.theme.softBg} ${coop.theme.softBorder}`}
+          >
+            <p className="text-2xl font-extrabold text-[#111111]">
+              {t("नमस्ते !", "Namaste!")}
+            </p>
+            <p className="mt-1 text-base font-medium text-neutral-800">
+              {t(
+                "आफ्नो बचत र हिसाब हेर्न तल विवरण भर्नुहोस्",
+                "Enter your details below to view your savings"
+              )}
+            </p>
+          </div>
+
+          {/* Clean Form (No OTP, Crisp Black Text & Visible Borders) */}
+          <form onSubmit={handleSubmit} className="space-y-5">
+            <div>
+              <label
+                htmlFor="member-phone"
+                className="mb-1.5 block text-base font-bold text-[#111111]"
+              >
+                {t("फोन नं. (तपाईंको परिचय नं.)", "Phone Number (Member ID)")}
+              </label>
+              <div className="relative">
+                <Phone className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-neutral-700" />
+                <input
+                  id="member-phone"
+                  type="text"
+                  required
+                  value={phoneOrId}
+                  onChange={(e) => setPhoneOrId(e.target.value)}
+                  placeholder={t(
+                    "यहाँ आफ्नो नं. लेख्नुहोस्",
+                    "Enter your phone number"
+                  )}
+                  className="w-full rounded-xl border-2 border-neutral-500 bg-white py-3.5 pr-4 pl-12 text-base font-medium text-[#111111] placeholder:text-neutral-600 transition focus:border-[#111111] focus:ring-4 focus:ring-[#0F4C5C]/20 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="member-password"
+                className="mb-1.5 block text-base font-bold text-[#111111]"
+              >
+                {t("पासवर्ड", "Password")}
+              </label>
+              <div className="relative">
+                <Lock className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-neutral-700" />
+                <input
+                  id="member-password"
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={t(
+                    "यहाँ आफ्नो पासवर्ड लेख्नुहोस्",
+                    "Enter your password"
+                  )}
+                  className="w-full rounded-xl border-2 border-neutral-500 bg-white py-3.5 pr-4 pl-12 text-base font-medium text-[#111111] placeholder:text-neutral-600 transition focus:border-[#111111] focus:ring-4 focus:ring-[#0F4C5C]/20 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Color-Blind Safe Error Alert: Deep Red + Thick Border + Warning Icon */}
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border-2 border-[#B91C1C] bg-[#FEF2F2] px-4 py-3 text-sm font-bold text-[#991B1B]"
+              >
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading !== null}
+              className={`flex w-full items-center justify-center gap-2 rounded-xl py-4 text-lg font-extrabold text-white shadow-xs transition focus:ring-4 focus:ring-[#111111]/30 focus:outline-none disabled:opacity-60 ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
+            >
+              <span>
+                {loading === "FORM"
+                  ? t("प्रवेश हुँदैछ...", "Signing in...")
+                  : t("अगाडि बढ्नुहोस्", "Continue")}
+              </span>
+              <ArrowRight className="h-5 w-5" />
+            </button>
+          </form>
+        </main>
+
+        {/* HIGH-CONTRAST 1-CLICK DEMO SWITCHER FOR JUDGES */}
+        <section className="rounded-3xl border-2 border-neutral-300 bg-white p-5">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[#111111]" />
+              <h2 className="text-sm font-extrabold text-[#111111]">
+                {t("छिटो डेमो प्रवेश", "Quick Demo Switcher")}
+              </h2>
+            </div>
+            <span className="text-xs font-semibold text-neutral-700">
+              {t("एक क्लिकमा भूमिका परीक्षण गर्नुहोस्", "1-click access for judges")}
+            </span>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {DEMO_PERSONAS.map((persona) => {
+              const Icon = persona.icon;
+              const isBusy = loading === persona.role;
+              return (
+                <button
+                  key={persona.role}
+                  type="button"
+                  disabled={loading !== null}
+                  onClick={() =>
+                    performLogin(persona.phone, "demo-password", persona)
+                  }
+                  className="group flex flex-col justify-between rounded-2xl border-2 border-neutral-300 bg-[#FAFAF8] p-3.5 text-left transition hover:border-[#111111] hover:bg-white focus:ring-4 focus:ring-[#111111]/20 focus:outline-none disabled:opacity-50"
+                >
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-neutral-300 bg-white text-[#111111] transition group-hover:bg-[#14532D] group-hover:text-white">
+                        <Icon className="h-4 w-4" />
+                      </span>
+                      <ArrowRight className="h-4 w-4 text-neutral-700 transition group-hover:translate-x-0.5 group-hover:text-[#111111]" />
+                    </div>
+                    <p className="mt-2.5 text-sm font-extrabold text-[#111111]">
+                      {lang === "ne" ? persona.label_ne : persona.label_en}
+                    </p>
+                    <p className="text-xs font-semibold text-neutral-700">
+                      {lang === "ne" ? persona.name_ne : persona.name_en}
+                    </p>
+                  </div>
+                  <p className="mt-2.5 border-t border-neutral-300 pt-2 text-xs font-bold text-[#14532D]">
+                    {isBusy
+                      ? t("प्रवेश हुँदैछ...", "Entering...")
+                      : lang === "ne"
+                      ? persona.note_ne
+                      : persona.note_en}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
