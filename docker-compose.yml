@@ -1,0 +1,71 @@
+services:
+  db:
+    image: postgres:16
+    container_name: sahakarishield-db
+    environment:
+      POSTGRES_DB: sahakarishield
+      POSTGRES_USER: sahakari_admin
+      POSTGRES_PASSWORD: local_admin_password_change_me
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sahakari_admin -d sahakarishield"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: sahakarishield-api
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sahakari_app:sahakari_app_dev_password@db:5432/sahakarishield
+      MIGRATION_DATABASE_URL: postgresql+asyncpg://sahakari_admin:local_admin_password_change_me@db:5432/sahakarishield
+      PYTHONPATH: /app
+      APP_ENV: development
+    command:
+      - sh
+      - -c
+      - >-
+        alembic -c /app/alembic.ini upgrade head &&
+        if [ -f /app/app/main.py ]; then
+          uvicorn app.main:app --host 0.0.0.0 --port 8000;
+        else
+          python -c "from fastapi import FastAPI; import uvicorn; app=FastAPI(title='SahakariShield API bootstrap'); app.get('/health')(lambda: {'status':'ok','service':'api','note':'Module B gateway will replace this bootstrap'}); uvicorn.run(app, host='0.0.0.0', port=8000)";
+        fi
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    image: node:22-alpine
+    container_name: sahakarishield-web
+    working_dir: /workspace
+    volumes:
+      - ./apps/web:/workspace
+    command:
+      - sh
+      - -c
+      - >-
+        if [ -f package.json ]; then
+          npm install && npm run dev -- --hostname 0.0.0.0;
+        else
+          echo "Waiting for Member 3 Next.js app in apps/web; container is ready for integration.";
+          sleep infinity;
+        fi
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

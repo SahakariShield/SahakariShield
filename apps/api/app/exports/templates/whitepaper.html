@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><style>
+@page{size:A4;margin:18mm}body{font-family:"Noto Sans",sans-serif;color:#172033;font-size:10pt}
+h1{font-size:22pt;color:#123b5d}h2{border-bottom:1px solid #9aa8b5;padding-bottom:5px}
+.meta{color:#526273}.stamp{border:2px solid #123b5d;padding:12px;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse}th,td{border:1px solid #aab4bf;padding:7px;text-align:left}
+th{background:#eaf0f5}.nep{font-family:"Noto Sans Devanagari",sans-serif}
+</style></head><body>
+<h1>{{ coop_name }} — Quarterly Financial Whitepaper</h1>
+<p class="meta">Generated: {{ generated_on }} | त्रैमासिक वित्तीय प्रतिवेदन</p>
+<h2>Liquidity and Deposits / तरलता तथा निक्षेप</h2>
+<table><tr><th>Metric / सूचक</th><th>Value / मान</th></tr>
+<tr><td>Members / सदस्य</td><td>{{ member_count }}</td></tr>
+<tr><td>Loans / कर्जा</td><td>{{ loan_count }}</td></tr>
+<tr><td>Member savings / सदस्य बचत</td><td>NPR {{ "%.2f"|format(deposit_total_paisa / 100) }}</td></tr></table>
+<h2>Non-performing Loan (NPL) Bands / खराब कर्जा वर्गीकरण</h2>
+<table><tr><th>Band / वर्ग</th><th>Outstanding / बाँकी रकम</th><th>Share / अनुपात</th></tr>
+{% for band in npl_bands %}<tr><td>{{ band.name }}</td><td>{{ band.amount_npr }}</td><td>{{ band.share }}</td></tr>{% else %}<tr><td colspan="3">NPL classification data not yet supplied / तथ्याङ्क उपलब्ध छैन</td></tr>{% endfor %}
+</table>
+<h2>Verified Ledger Anchor / प्रमाणित लेजर एङ्कर</h2>
+<div class="stamp"><strong>Merkle Root (SHA-256):</strong><br>{{ merkle_root }}</div>
+<p class="meta">This report is generated from tenant-scoped records. Regulatory submissions must be reviewed and approved by an authorised officer before filing.</p>
+</body></html>
