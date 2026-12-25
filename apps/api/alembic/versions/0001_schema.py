@@ -219,7 +219,7 @@ UPGRADE_SQL = [
         FOREACH tenant_table IN ARRAY ARRAY[
             'cooperatives', 'users', 'members', 'ledger_entries',
             'merkle_anchors', 'loans', 'loan_repayments',
-            'policy_rules', 'loan_repayments', 'bank_statement_rows', 'compliance_alerts'
+            'policy_rules', 'bank_statement_rows', 'compliance_alerts'
         ]
         LOOP
             EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', tenant_table);
@@ -236,7 +236,7 @@ UPGRADE_SQL = [
         FOREACH tenant_table IN ARRAY ARRAY[
             'cooperatives', 'users', 'members', 'ledger_entries',
             'merkle_anchors', 'loans', 'loan_repayments',
-            'loan_repayments', 'bank_statement_rows', 'compliance_alerts'
+            'bank_statement_rows', 'compliance_alerts'
         ]
         LOOP
             EXECUTE format(
@@ -256,7 +256,7 @@ UPGRADE_SQL = [
     END
     $$
     """,
-    "GRANT CONNECT ON DATABASE sahakarishield TO sahakari_app",
+    """DO $$ BEGIN EXECUTE format('GRANT CONNECT ON DATABASE %I TO sahakari_app', current_database()); END $$""",
     "GRANT USAGE ON SCHEMA public TO sahakari_app",
     "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO sahakari_app",
     "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO sahakari_app",

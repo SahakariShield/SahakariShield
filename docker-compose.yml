@@ -25,6 +25,10 @@ services:
     container_name: sahakarishield-api
     environment:
       DATABASE_URL: postgresql+asyncpg://sahakari_app:sahakari_app_dev_password@db:5432/sahakarishield
+      CORE_DATABASE_URL: postgresql+asyncpg://sahakari_app:sahakari_app_dev_password@db:5432/sahakarishield_core
+      TENANT_DATABASE_URL: postgresql+asyncpg://sahakari_app:sahakari_app_dev_password@db:5432/sahakarishield
+      POSTGRES_ADMIN_URL: postgresql+asyncpg://sahakari_admin:local_admin_password_change_me@db:5432/postgres
+      PLATFORM_ADMIN_API_KEY: local-platform-admin-change-this-key
       MIGRATION_DATABASE_URL: postgresql+asyncpg://sahakari_admin:local_admin_password_change_me@db:5432/sahakarishield
       PYTHONPATH: /app
       APP_ENV: development

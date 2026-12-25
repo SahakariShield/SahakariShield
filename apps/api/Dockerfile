@@ -39,7 +39,7 @@ RUN mkdir -p /app/alembic/versions && \
       'from sqlalchemy.ext.asyncio import async_engine_from_config' \
       'from app.models import Base' \
       'config = context.config' \
-      'config.set_main_option("sqlalchemy.url", os.environ["MIGRATION_DATABASE_URL"].replace("%", "%%"))' \
+      'config.set_main_option("sqlalchemy.url", config.get_main_option("sqlalchemy.url").replace("%", "%%"))' \
       'target_metadata = Base.metadata' \
       'def run_migrations_offline():' \
       '    context.configure(url=config.get_main_option("sqlalchemy.url"), target_metadata=target_metadata, literal_binds=True, dialect_opts={"paramstyle": "named"})' \

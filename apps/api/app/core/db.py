@@ -1,36 +1,33 @@
-"""Async SQLAlchemy engine and session factory."""
+"""Organization-aware async SQLAlchemy sessions."""
 import os
 from collections.abc import AsyncIterator
-
+from fastapi import Header, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql+asyncpg://sahakari_app:sahakari_app_dev_password@localhost:5432/sahakarishield",
-)
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+asyncpg://sahakari_app:sahakari_app_dev_password@localhost:5432/sahakarishield")
+engine = create_async_engine(DATABASE_URL, pool_pre_ping=True, pool_size=5, max_overflow=10, echo=os.getenv("SQL_ECHO", "false").lower() == "true")
+AsyncSessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False, autoflush=False)
 
-engine = create_async_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    pool_size=5,
-    max_overflow=10,
-    echo=os.getenv("SQL_ECHO", "false").lower() == "true",
-)
+async def get_db(x_organization_id: str | None = Header(default=None, alias="X-Organization-ID")) -> AsyncIterator[AsyncSession]:
+    """Route requests to an organization's isolated database.
 
-AsyncSessionLocal = async_sessionmaker(
-    bind=engine,
-    class_=AsyncSession,
-    expire_on_commit=False,
-    autoflush=False,
-)
-
-
-async def get_db() -> AsyncIterator[AsyncSession]:
-    """FastAPI-compatible dependency yielding one async database session."""
-    async with AsyncSessionLocal() as session:
-        yield session
-
+    X-Organization-ID accepts its registered slug or UUID. The legacy shared
+    database fallback is available only in development for local migration.
+    """
+    if not x_organization_id:
+        if os.getenv("APP_ENV", "development").lower() != "development":
+            raise HTTPException(400, "X-Organization-ID header is required")
+        async with AsyncSessionLocal() as session:
+            yield session
+        return
+    from app.core.tenant_db import organization_session
+    try:
+        async with organization_session(x_organization_id) as session:
+            yield session
+    except LookupError:
+        raise HTTPException(404, "Organization not found or inactive")
 
 async def dispose_db() -> None:
-    """Dispose the connection pool during application shutdown."""
     await engine.dispose()
+    from app.core.tenant_db import dispose_tenant_engines
+    await dispose_tenant_engines()
