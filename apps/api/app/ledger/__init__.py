@@ -1,4 +1,4 @@
-"""SahakariShield Subsystem 1 — Cryptographic Ledger & Integrity Engine (FROZEN Module A)."""
+"""SahakariShield Subsystem 1 — Cryptographic Ledger & Integrity Engine."""
 
 from .canonical import (
     CANONICAL_ENTRY_KEYS,
@@ -23,8 +23,28 @@ from .merkle import (
     node_hash,
     verify_proof,
 )
+from .service import (
+    POLICY_BYPASS_ENTRY_TYPES,
+    VALID_CHANNELS,
+    VALID_ENTRY_TYPES,
+    AppendedEntry,
+    AppendResult,
+    CooperativeContext,
+    CooperativeNotFoundError,
+    DayEndClosedError,
+    InvalidLedgerEntryError,
+    LedgerEntryInput,
+    LedgerError,
+    MakerCheckerViolationError,
+    PolicyDeviation,
+    PolicyHardBlockError,
+    PolicyVerdict,
+    append_entry,
+    signed_effect,
+)
 
 __all__ = [
+    # Frozen Module A
     "CANONICAL_ENTRY_KEYS",
     "MAX_SAFE_INT",
     "assert_no_floats",
@@ -42,4 +62,22 @@ __all__ = [
     "merkle_root",
     "merkle_proof",
     "verify_proof",
+    # Module B (T05)
+    "VALID_ENTRY_TYPES",
+    "VALID_CHANNELS",
+    "POLICY_BYPASS_ENTRY_TYPES",
+    "LedgerError",
+    "InvalidLedgerEntryError",
+    "MakerCheckerViolationError",
+    "CooperativeNotFoundError",
+    "DayEndClosedError",
+    "PolicyHardBlockError",
+    "PolicyDeviation",
+    "PolicyVerdict",
+    "CooperativeContext",
+    "LedgerEntryInput",
+    "AppendedEntry",
+    "AppendResult",
+    "signed_effect",
+    "append_entry",
 ]
