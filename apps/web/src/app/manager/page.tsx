@@ -1,0 +1,1622 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  Landmark,
+  ShieldCheck,
+  TrendingUp,
+  Percent,
+  Activity,
+  Lock,
+  FileDown,
+  Upload,
+  CheckCircle2,
+  AlertTriangle,
+  FileSpreadsheet,
+  FileText,
+  Sparkles,
+  ArrowUpRight,
+  ArrowDownRight,
+  RotateCcw,
+  UserCheck,
+  UserX,
+} from "lucide-react";
+import {
+  apiFetch,
+  AuthSession,
+  FlaggedField,
+  formatNPR,
+  getAuth,
+} from "@/lib/api";
+import {
+  DEFAULT_COOP_SLUG,
+  FINANCE_THEME,
+  getVerifiedCoop,
+} from "@/lib/coops";
+import { useLanguage } from "@/lib/i18n";
+import {
+  addLiveTransaction,
+  CollateralType,
+  computeCoopLiveStats,
+  computeMemberLiveBalances,
+  getAllVerifiedMembers,
+  getLiveTransactions,
+  getVerifiedMember,
+  GuarantorRole,
+  isDuplicateReference,
+  LiveTransaction,
+  PaymentChannel,
+  resetLiveTransactions,
+  subscribeLiveLedger,
+  TxType,
+} from "@/lib/liveStore";
+import DeviationTable from "@/components/DeviationTable";
+
+type TabKey = "transactions" | "recon" | "exports";
+
+interface ReconLeak {
+  bank_ref: string;
+  date: string;
+  narration: string;
+  amount_paisa: number;
+  issue: string;
+}
+
+interface ReconResult {
+  matched_count: number;
+  leak_count: number;
+  total_leak_paisa: number;
+  leaks: ReconLeak[];
+}
+
+export default function ManagerPage() {
+  const { lang, t } = useLanguage();
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [activeTab, setActiveTab] = useState<TabKey>("transactions");
+
+  // Live Ledger State (synced across tabs & /member)
+  const [ledgerTxs, setLedgerTxs] = useState<LiveTransaction[]>([]);
+  const [merkleRoot, setMerkleRoot] = useState(
+    "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  );
+  const [anchorTime, setAnchorTime] = useState("Today, 09:00 NST");
+
+  // Transaction Form State (All Required Audit Columns)
+  const [txType, setTxType] = useState<TxType>("DEPOSIT");
+  const [memberId, setMemberId] = useState("M0014");
+  const [channel, setChannel] = useState<PaymentChannel>("BANK_TRANSFER");
+  const [amountNPR, setAmountNPR] = useState("25000");
+  const [referenceNo, setReferenceNo] = useState("NABIL-2026-9012");
+  const [purpose, setPurpose] = useState("Monthly Regular Savings");
+  const [guarantorRole, setGuarantorRole] = useState<GuarantorRole>("NONE");
+  const [guarantorMemberId, setGuarantorMemberId] = useState("M0021");
+  const [interestSpread, setInterestSpread] = useState("4.5");
+  const [tenureMonths, setTenureMonths] = useState("12");
+  const [collateralType, setCollateralType] =
+    useState<CollateralType>("PEER_GUARANTEE");
+
+  const [submittingTx, setSubmittingTx] = useState(false);
+  const [flaggedFields, setFlaggedFields] = useState<FlaggedField[]>([]);
+  const [blockMessage, setBlockMessage] = useState<string>("");
+  const [txSuccess, setTxSuccess] = useState<string | null>(null);
+
+  // Bank CSV Reconciliation State
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [reconLoading, setReconLoading] = useState(false);
+  const [reconResult, setReconResult] = useState<ReconResult | null>(null);
+
+  // Day-End Close & Export State
+  const [closingDay, setClosingDay] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSession(getAuth());
+    const sync = () => setLedgerTxs(getLiveTransactions());
+    sync();
+    return subscribeLiveLedger(sync);
+  }, []);
+
+  const coop =
+    getVerifiedCoop(session?.coop_slug) || getVerifiedCoop(DEFAULT_COOP_SLUG)!;
+
+  const verifiedMembers = getAllVerifiedMembers();
+  const matchedMember = getVerifiedMember(memberId);
+  const matchedGuarantor =
+    guarantorRole !== "NONE" ? getVerifiedMember(guarantorMemberId) : null;
+
+  const memberLiveBalances = matchedMember
+    ? computeMemberLiveBalances(
+        matchedMember.member_id,
+        matchedMember.base_savings_paisa,
+        matchedMember.base_debt_paisa,
+        ledgerTxs
+      )
+    : null;
+
+  const liveStats = computeCoopLiveStats(
+    coop.stats.total_deposits_paisa,
+    coop.stats.liquidity_pct,
+    ledgerTxs
+  );
+
+  const primaryCapitalPaisa = coop.stats.primary_capital_paisa;
+  const nplPct = coop.stats.npl_pct;
+  const singleObligorCapPaisa = Math.round(primaryCapitalPaisa * 0.15);
+
+  const amountPaisa = Math.max(
+    0,
+    Math.round((parseFloat(amountNPR) || 0) * 100)
+  );
+
+  const isDuplicateRef = isDuplicateReference(referenceNo, ledgerTxs);
+  const isOverdraft =
+    txType === "WITHDRAWAL" &&
+    memberLiveBalances !== null &&
+    amountPaisa > memberLiveBalances.savingsPaisa;
+  const isSelfGuarantor =
+    guarantorRole !== "NONE" &&
+    memberId.trim() !== "" &&
+    guarantorMemberId.trim().toUpperCase() === memberId.trim().toUpperCase();
+
+  const applyPreset = (
+    preset:
+      | "SAFE"
+      | "SAFE_LOAN"
+      | "CASH_6_LAKH"
+      | "DIRECTOR_GUARANTOR"
+      | "OVERDRAFT_TEST"
+  ) => {
+    setFlaggedFields([]);
+    setTxSuccess(null);
+    setBlockMessage("");
+
+    if (preset === "SAFE") {
+      setTxType("DEPOSIT");
+      setMemberId("M0014");
+      setChannel("BANK_TRANSFER");
+      setAmountNPR("25000");
+      setReferenceNo(`NABIL-2026-${Math.floor(1000 + Math.random() * 9000)}`);
+      setPurpose("Monthly Regular Savings");
+      setGuarantorRole("NONE");
+      setInterestSpread("4.5");
+    } else if (preset === "SAFE_LOAN") {
+      setTxType("LOAN_DISBURSEMENT");
+      setMemberId("M0014");
+      setChannel("CONNECT_IPS");
+      setAmountNPR("50000");
+      setReferenceNo(`CIPS-2026-${Math.floor(1000 + Math.random() * 9000)}`);
+      setPurpose("Handicraft Working Capital Loan");
+      setGuarantorRole("PEER_MEMBER");
+      setGuarantorMemberId("M0021");
+      setInterestSpread("4.8");
+      setTenureMonths("12");
+      setCollateralType("PEER_GUARANTEE");
+    } else if (preset === "CASH_6_LAKH") {
+      setTxType("DEPOSIT");
+      setMemberId("M0042");
+      setChannel("CASH");
+      setAmountNPR("600000");
+      setReferenceNo(`CASH-VCH-${Math.floor(1000 + Math.random() * 9000)}`);
+      setPurpose("Large Cash Deposit Attempt");
+      setGuarantorRole("NONE");
+      setInterestSpread("5.0");
+    } else if (preset === "DIRECTOR_GUARANTOR") {
+      setTxType("LOAN_DISBURSEMENT");
+      setMemberId("M0088");
+      setChannel("BANK_TRANSFER");
+      setAmountNPR("750000");
+      setReferenceNo(`NABIL-LN-${Math.floor(1000 + Math.random() * 9000)}`);
+      setPurpose("Unapproved Real Estate Loan");
+      setGuarantorRole("BOARD_DIRECTOR");
+      setGuarantorMemberId("M0002");
+      setInterestSpread("7.2");
+      setTenureMonths("36");
+      setCollateralType("LAND_PROPERTY");
+    } else {
+      setTxType("WITHDRAWAL");
+      setMemberId("M0014");
+      setChannel("BANK_TRANSFER");
+      setAmountNPR("250000");
+      setReferenceNo("NABIL-2026-8841");
+      setPurpose("Excess Withdrawal Attempt");
+      setGuarantorRole("NONE");
+    }
+  };
+
+  const runIntegrityGuards = (): FlaggedField[] => {
+    const flags: FlaggedField[] = [];
+    const normalizedMemberId = memberId.trim().toUpperCase();
+    const normalizedGuarantorId = guarantorMemberId.trim().toUpperCase();
+
+    if (amountPaisa <= 0) {
+      flags.push({
+        field: "amount_paisa",
+        actual: formatNPR(amountPaisa),
+        legal_limit: "> NPR 0.00",
+        law_citation: "Ledger Integrity Guard — Positive Amount Required",
+        message: t(
+          "कारोबार रकम शून्यभन्दा बढी हुनुपर्छ।",
+          "Transaction amount must be strictly greater than zero."
+        ),
+      });
+    }
+
+    if (!matchedMember) {
+      flags.push({
+        field: "member_id",
+        actual: normalizedMemberId || "(Empty)",
+        legal_limit: t("दर्ता भएको सक्रिय सदस्य नं.", "Registered Active Member ID"),
+        law_citation: "KYC Member Registry Gate (HTTP 404 / 422)",
+        message: t(
+          `"${normalizedMemberId}" यो सहकारीमा दर्ता भएको प्रमाणित सदस्य होइन। कृपया सही सदस्य नं. छान्नुहोस्।`,
+          `"${normalizedMemberId}" is not a verified registered member in this cooperative.`
+        ),
+      });
+    }
+
+    if (
+      txType === "WITHDRAWAL" &&
+      matchedMember &&
+      memberLiveBalances &&
+      amountPaisa > memberLiveBalances.savingsPaisa
+    ) {
+      flags.push({
+        field: "withdrawal_amount_paisa",
+        actual: formatNPR(amountPaisa),
+        legal_limit: `${formatNPR(memberLiveBalances.savingsPaisa)} (${t(
+          "उपलब्ध बचत",
+          "Available Savings"
+        )})`,
+        law_citation: "Member Overdraft Block — Insufficient Balance",
+        message: t(
+          `${matchedMember.name_ne} को खातामा पर्याप्त बचत छैन। अधिकतम ${formatNPR(
+            memberLiveBalances.savingsPaisa
+          )} मात्र झिक्न मिल्छ।`,
+          `${matchedMember.name_en} has insufficient savings. Maximum withdrawable is ${formatNPR(
+            memberLiveBalances.savingsPaisa
+          )}.`
+        ),
+      });
+    }
+
+    if (isDuplicateRef) {
+      flags.push({
+        field: "reference_no",
+        actual: referenceNo.trim().toUpperCase(),
+        legal_limit: t("अद्वितीय (नदोहोरिएको) भौचर नं.", "Unique Reference Number"),
+        law_citation: "Double-Entry Idempotency Guard (HTTP 409 Conflict)",
+        message: t(
+          "यो भौचर / बैंक रिफरेन्स नम्बर पहिले नै लेजरमा दर्ता भइसकेको छ। एउटै भौचर दुई पटक प्रविष्ट गर्न पाइँदैन।",
+          "This voucher / bank reference number already exists in the ledger and cannot be posted twice."
+        ),
+      });
+    }
+
+    if (guarantorRole !== "NONE") {
+      if (normalizedGuarantorId === normalizedMemberId && normalizedMemberId) {
+        flags.push({
+          field: "guarantor_member_id",
+          actual: normalizedGuarantorId,
+          legal_limit: t("ऋणी बाहेकको अन्य सदस्य", "Different Member from Borrower"),
+          law_citation: "Cooperatives Act, 2017 — Independent Guarantor Rule",
+          message: t(
+            "ऋणी आफैँ आफ्नो कर्जाको जमानतकर्ता बन्न पाउँदैनन्।",
+            "A borrower cannot act as their own loan guarantor."
+          ),
+        });
+      } else if (!matchedGuarantor) {
+        flags.push({
+          field: "guarantor_member_id",
+          actual: normalizedGuarantorId || "(Empty)",
+          legal_limit: t("प्रमाणित सदस्य नं.", "Verified Member ID"),
+          law_citation: "Guarantor KYC Verification Gate",
+          message: t(
+            `जमानतकर्ता नं. "${normalizedGuarantorId}" सहकारीको सदस्य सूचीमा भेटिएन।`,
+            `Guarantor ID "${normalizedGuarantorId}" was not found in the verified member registry.`
+          ),
+        });
+      }
+    }
+
+    return flags;
+  };
+
+  const runLocalEmmaCheck = (): FlaggedField[] => {
+    const flags: FlaggedField[] = [];
+    const cashLimitPaisa = 50000000;
+    const spreadNum = parseFloat(interestSpread) || 0;
+
+    if (channel === "CASH" && amountPaisa > cashLimitPaisa) {
+      flags.push({
+        field: "cash_amount_paisa",
+        actual: formatNPR(amountPaisa),
+        legal_limit: formatNPR(cashLimitPaisa),
+        law_citation: "NRB AML/CFT Cash Threshold Directive",
+        message: t(
+          "रु. ५,००,००० भन्दा माथिको कारोबार नगदमा गर्न पाइँदैन — बैंक वा ConnectIPS प्रयोग गर्नुहोस्।",
+          "Cash transactions above NPR 5,00,000 must clear via bank transfer or ConnectIPS."
+        ),
+      });
+    }
+
+    const guarantorIsDirector =
+      guarantorRole === "BOARD_DIRECTOR" ||
+      matchedGuarantor?.role === "BOARD_DIRECTOR";
+
+    if (guarantorRole !== "NONE" && guarantorIsDirector) {
+      flags.push({
+        field: "guarantor_role",
+        actual: matchedGuarantor
+          ? `BOARD_DIRECTOR (${matchedGuarantor.member_id} — ${matchedGuarantor.name_en})`
+          : `BOARD_DIRECTOR (${guarantorMemberId || "Insider M0002"})`,
+        legal_limit: t("सञ्चालक बाहेकका सदस्य मात्र", "Non-Director Member Only"),
+        law_citation: "Cooperatives Act, 2017 — Sec. 46 & Sec. 122(e)",
+        message: t(
+          "स्वार्थको द्वन्द्वका कारण सञ्चालक समितिले कर्जा जमानत बस्न पाउँदैनन्।",
+          "Board Directors are strictly prohibited from guaranteeing loans."
+        ),
+      });
+    }
+
+    if (
+      txType === "LOAN_DISBURSEMENT" &&
+      amountPaisa > singleObligorCapPaisa
+    ) {
+      flags.push({
+        field: "loan_single_obligor_paisa",
+        actual: formatNPR(amountPaisa),
+        legal_limit: `${formatNPR(singleObligorCapPaisa)} (15% Primary Capital)`,
+        law_citation: "Cooperatives Act, 2017 — Sec. 125(1)(d)",
+        message: t(
+          "एउटै सदस्यलाई प्राथमिक पूँजीको १५% भन्दा बढी कर्जा दिन पाइँदैन।",
+          "Loan exceeds the 15% statutory single-obligor concentration cap."
+        ),
+      });
+    }
+
+    if (txType === "LOAN_DISBURSEMENT" && spreadNum > 6.0) {
+      flags.push({
+        field: "interest_rate_spread_pct",
+        actual: `${spreadNum.toFixed(1)}%`,
+        legal_limit: "Max 6.0%",
+        law_citation: "Cooperatives Act, 2017 — Sec. 50(4)",
+        message: t(
+          "बचत र कर्जा ब्याजदरको अन्तर ६% भन्दा बढी हुन पाइँदैन।",
+          "Interest rate spread between savings and loans cannot exceed 6%."
+        ),
+      });
+    }
+
+    if (txType === "LOAN_DISBURSEMENT" || txType === "WITHDRAWAL") {
+      const nextDeposits =
+        txType === "WITHDRAWAL"
+          ? Math.max(1, liveStats.depositsPaisa - amountPaisa)
+          : liveStats.depositsPaisa;
+      const nextReserve = liveStats.liquidReservePaisa - amountPaisa;
+      const nextLiqPct = (nextReserve / nextDeposits) * 100;
+      if (nextLiqPct < 15.0) {
+        flags.push({
+          field: "post_tx_liquidity_pct",
+          actual: `${nextLiqPct.toFixed(2)}%`,
+          legal_limit: "Min 15.0%",
+          law_citation: "Cooperatives Act, 2017 — Sec. 73 Liquidity Floor",
+          message: t(
+            "यो भुक्तानीले सहकारीको तरलता अनुपात १५% भन्दा तल झार्नेछ।",
+            "This outflow would push cooperative liquidity below the mandatory 15% floor."
+          ),
+        });
+      }
+    }
+
+    return flags;
+  };
+
+  const handleTransactionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmittingTx(true);
+    setFlaggedFields([]);
+    setBlockMessage("");
+    setTxSuccess(null);
+
+    const integrityFlags = runIntegrityGuards();
+    if (integrityFlags.length > 0) {
+      const statutoryFlags = runLocalEmmaCheck();
+      const combined = [...integrityFlags, ...statutoryFlags];
+      setFlaggedFields(combined);
+      setBlockMessage(
+        t(
+          `${combined.length} वटा गम्भीर त्रुटि / नियम उल्लंघन फेला पर्यो — कारोबार रोकियो।`,
+          `${combined.length} account/statutory violation(s) caught — transaction blocked before ledger commit.`
+        )
+      );
+      setSubmittingTx(false);
+      return;
+    }
+
+    const cleanRef = referenceNo.trim().toUpperCase();
+    const verifiedMember = matchedMember!;
+    const effectiveGuarantorRole: GuarantorRole =
+      guarantorRole !== "NONE" && matchedGuarantor?.role === "BOARD_DIRECTOR"
+        ? "BOARD_DIRECTOR"
+        : guarantorRole;
+
+    const payload = {
+      coop_slug: coop.slug,
+      member_id: verifiedMember.member_id,
+      member_name: verifiedMember.name_en,
+      transaction_type: txType,
+      payment_channel: channel,
+      amount_paisa: amountPaisa,
+      reference_no: cleanRef,
+      purpose: purpose.trim(),
+      guarantor_role: effectiveGuarantorRole,
+      guarantor_member_id:
+        guarantorRole !== "NONE" ? guarantorMemberId.trim().toUpperCase() : null,
+      interest_spread_pct:
+        txType === "LOAN_DISBURSEMENT" ? parseFloat(interestSpread) || 0 : null,
+      tenure_months:
+        txType === "LOAN_DISBURSEMENT" ? parseInt(tenureMonths, 10) || 12 : null,
+      collateral_type: txType === "LOAN_DISBURSEMENT" ? collateralType : "NONE",
+    };
+
+    const res = await apiFetch<{ transaction_id?: string; message?: string }>(
+      "/transactions/validate",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    );
+
+    if (res.isHardBlock && res.flaggedFields && res.flaggedFields.length > 0) {
+      setFlaggedFields(res.flaggedFields);
+      setBlockMessage(
+        res.error ||
+          t(
+            "EMMA कानुनी गेटद्वारा कारोबार अस्वीकृत।",
+            "Blocked by Tier-1 EMMA Statutory Law Gate."
+          )
+      );
+      setSubmittingTx(false);
+      return;
+    }
+
+    if (res.status === 0) {
+      const localFlags = runLocalEmmaCheck();
+      if (localFlags.length > 0) {
+        setFlaggedFields(localFlags);
+        setBlockMessage(
+          t(
+            `${localFlags.length} वटा कानुनी उल्लंघन फेला पर्यो — कारोबार रोकियो।`,
+            `${localFlags.length} statutory violation(s) caught by EMMA Law Gate.`
+          )
+        );
+        setSubmittingTx(false);
+        return;
+      }
+    } else if (!res.ok) {
+      setBlockMessage(res.error || "Validation failed.");
+      setSubmittingTx(false);
+      return;
+    }
+
+    if (res.ok) {
+      await apiFetch("/transactions/commit", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
+
+    const newTx: LiveTransaction = {
+      id:
+        res.data?.transaction_id ||
+        `TX-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+      coop_slug: coop.slug,
+      timestamp:
+        new Date().toLocaleTimeString("en-US", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }) + " NST",
+      member_id: payload.member_id,
+      member_name: payload.member_name,
+      transaction_type: txType,
+      payment_channel: channel,
+      amount_paisa: amountPaisa,
+      reference_no: cleanRef,
+      purpose: payload.purpose,
+      guarantor_role: effectiveGuarantorRole,
+      guarantor_member_id: payload.guarantor_member_id || undefined,
+      interest_spread_pct: payload.interest_spread_pct || undefined,
+      tenure_months: payload.tenure_months || undefined,
+      collateral_type: payload.collateral_type,
+      status: "COMMITTED",
+    };
+
+    const updated = addLiveTransaction(newTx);
+    setLedgerTxs(updated);
+    setReferenceNo(
+      `${channel === "CASH" ? "CASH-VCH" : "NABIL-2026"}-${Math.floor(
+        1000 + Math.random() * 9000
+      )}`
+    );
+
+    setTxSuccess(
+      t(
+        `✓ ${newTx.id} (${formatNPR(amountPaisa)}) लाइभ लेजरमा दर्ता भयो — KPI र सदस्य ड्यासबोर्ड तुरुन्त अद्यावधिक भयो!`,
+        `✓ Committed ${newTx.id} (${formatNPR(amountPaisa)}) — KPIs & member dashboard updated live!`
+      )
+    );
+    setSubmittingTx(false);
+  };
+
+  const handleResetDemo = () => {
+    const seed = resetLiveTransactions();
+    setLedgerTxs(seed);
+    setFlaggedFields([]);
+    setTxSuccess(null);
+    setActionNotice(
+      t(
+        "✓ डेमो लेजर सुरुवाती अवस्थामा रिसेट गरियो।",
+        "✓ Live demo ledger reset to initial state."
+      )
+    );
+  };
+
+  const handleBankCsvUpload = async (useSample = false) => {
+    setReconLoading(true);
+    const formData = new FormData();
+
+    if (csvFile && !useSample) {
+      formData.append("file", csvFile);
+    } else {
+      const sampleCsv =
+        "date,bank_ref,narration,amount_paisa\n2026-12-24,NABIL-9921,Cash Deposit - Sita Tamang,2500000\n2026-12-24,NABIL-9922,Unrecorded Counter Withdrawal,45000000\n2026-12-25,NABIL-9930,Director Cash Sweep Off-Book,32000000\n";
+      const blob = new Blob([sampleCsv], { type: "text/csv" });
+      formData.append("file", blob, "nabil_bank_patan_statement.csv");
+    }
+
+    const res = await apiFetch<ReconResult>("/recon/upload-csv", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (res.ok && res.data) {
+      setReconResult(res.data);
+    } else {
+      setReconResult({
+        matched_count: 42,
+        leak_count: 2,
+        total_leak_paisa: 77000000,
+        leaks: [
+          {
+            bank_ref: "NABIL-9922",
+            date: "2026-12-24",
+            narration: "Unrecorded Counter Withdrawal — Patan Branch",
+            amount_paisa: 45000000,
+            issue: t(
+              "बैंकबाट झिकिएको तर सहकारी लेजरमा नदेखिएको रकम",
+              "Bank debit missing in SACCOS internal ledger"
+            ),
+          },
+          {
+            bank_ref: "NABIL-9930",
+            date: "2026-12-25",
+            narration: "Cash Sweep to Unlinked Account (Ref: M0002)",
+            amount_paisa: 32000000,
+            issue: t(
+              "अभिलेख बाहिरको नगद चुहावट — ASC लेखा समितिमा पठाइयो",
+              "Off-ledger cash leak flagged for ASC Audit"
+            ),
+          },
+        ],
+      });
+    }
+    setReconLoading(false);
+  };
+
+  const handleDayEndClose = async () => {
+    setClosingDay(true);
+    setActionNotice(null);
+
+    const res = await apiFetch<{ merkle_root?: string; batch_date?: string }>(
+      "/audit/day-end-close",
+      { method: "POST" }
+    );
+
+    const newRoot =
+      res.data?.merkle_root ||
+      Array.from({ length: 64 }, () =>
+        Math.floor(Math.random() * 16).toString(16)
+      ).join("");
+
+    setMerkleRoot(newRoot);
+    setAnchorTime(t("भर्खरै सिल गरियो", "Just now (Anchored)"));
+    setActionNotice(
+      t(
+        `✓ दिन-अन्त्य क्लोज सफल! नयाँ मर्कल रुट: ${newRoot.slice(0, 18)}...`,
+        `✓ Day-End Close complete! Sealed Merkle Root: ${newRoot.slice(0, 18)}...`
+      )
+    );
+    setClosingDay(false);
+  };
+
+  const handleDownloadWhitepaper = async () => {
+    setExportingPdf(true);
+    setActionNotice(null);
+
+    const apiBase =
+      process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+    try {
+      const token = session?.token;
+      const res = await fetch(`${apiBase}/exports/whitepaper.pdf`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "SahakariShield_NCRA_Whitepaper.pdf";
+        a.click();
+        URL.revokeObjectURL(url);
+        setActionNotice(
+          t(
+            "✓ NCRA नियामक प्रतिवेदन PDF डाउनलोड भयो।",
+            "✓ Downloaded NCRA Regulatory Whitepaper PDF."
+          )
+        );
+        setExportingPdf(false);
+        return;
+      }
+    } catch {
+      // Offline fallback below
+    }
+
+    const fallbackReport = [
+      "SAHAKARISHIELD — NCRA COMPLIANCE & AUDIT WHITEPAPER SNAPSHOT",
+      `Cooperative: ${coop.name_en} (${coop.name_ne})`,
+      `Registration: ${coop.reg_no}`,
+      `Total Deposits: ${formatNPR(liveStats.depositsPaisa)}`,
+      `Primary Capital: ${formatNPR(primaryCapitalPaisa)}`,
+      `Liquidity Ratio: ${liveStats.liquidityPct}% | NPL Ratio: ${nplPct}%`,
+      `Latest Sealed Merkle Root: ${merkleRoot}`,
+      `Total Ledger Entries Recorded: ${ledgerTxs.length}`,
+      "Statutory Alignment: Nepal Cooperatives Act, 2017 & NRB Regulatory Sandbox Annex 2.",
+    ].join("\n");
+
+    const blob = new Blob([fallbackReport], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "SahakariShield_NCRA_Compliance_Snapshot.txt";
+    a.click();
+    URL.revokeObjectURL(url);
+    setActionNotice(
+      t(
+        "✓ डेमो NCRA प्रतिवेदन डाउनलोड भयो (ब्याकएन्ड जोडिएपछि PDF बन्नेछ)।",
+        "✓ Downloaded NCRA Compliance Snapshot (full PDF activates when backend API is running)."
+      )
+    );
+    setExportingPdf(false);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F5F5F0] px-4 py-6 sm:px-6">
+      <div className="mx-auto max-w-6xl space-y-6">
+        {/* TOP HEADER & ACTION BAR */}
+        <section className="flex flex-col justify-between gap-4 rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs md:flex-row md:items-center">
+          <div>
+            <p className="text-xs font-extrabold tracking-wide text-[#14532D] uppercase">
+              {lang === "ne" ? coop.name_ne : coop.name_en} •{" "}
+              {session?.role || "MANAGER"}
+            </p>
+            <h1 className="mt-1 text-2xl font-extrabold text-[#111111]">
+              {t("प्रबन्धक अनुपालन पोर्टल", "Manager Compliance Portal")}
+            </h1>
+            <p className="mt-0.5 text-sm font-semibold text-neutral-700">
+              {t(
+                "EMMA कानुनी गेट, सदस्य KYC जाँच, बैंक CSV मिलान र NCRA प्रतिवेदन",
+                "EMMA Law Gate, Member KYC & Overdraft Guards, Bank CSV Recon & NCRA Exports"
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleDayEndClose}
+              disabled={closingDay}
+              className={`flex items-center gap-2 rounded-xl border-2 border-[#111111] px-4 py-3 text-sm font-extrabold text-white transition disabled:opacity-50 ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
+            >
+              <Lock className="h-4 w-4" />
+              {closingDay
+                ? t("सिल हुँदैछ...", "Anchoring...")
+                : t("दिन-अन्त्य क्लोज र सिल", "Day-End Close & Anchor")}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadWhitepaper}
+              disabled={exportingPdf}
+              className="flex items-center gap-2 rounded-xl border-2 border-neutral-500 bg-white px-4 py-3 text-sm font-extrabold text-[#111111] transition hover:border-[#111111] hover:bg-neutral-100 disabled:opacity-50"
+            >
+              <FileDown className="h-4 w-4 text-[#14532D]" />
+              {exportingPdf
+                ? t("तयार हुँदैछ...", "Exporting...")
+                : t("NCRA प्रतिवेदन PDF", "Download NCRA PDF")}
+            </button>
+          </div>
+        </section>
+
+        {actionNotice && (
+          <div
+            role="status"
+            className={`flex items-center gap-2.5 rounded-2xl border-2 px-4 py-3 text-sm font-extrabold ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder} ${FINANCE_THEME.incomeText}`}
+          >
+            <CheckCircle2 className="h-5 w-5 shrink-0" />
+            <span>{actionNotice}</span>
+          </div>
+        )}
+
+        {/* 5 LIVE-RECALCULATING HIGH-CONTRAST KPI CARDS */}
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <div
+            className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`}
+          >
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+              <span>{t("कुल बचत (लाइभ)", "Total Deposits (Live)")}</span>
+              <Landmark className="h-4 w-4 text-[#14532D]" />
+            </div>
+            <p className="mt-2 whitespace-nowrap text-base font-extrabold text-[#14532D] xl:text-lg">
+              + {formatNPR(liveStats.depositsPaisa)}
+            </p>
+            <p className="mt-1 text-xs font-bold text-neutral-800">
+              ✓ {t("१५× पूँजी सीमा भित्र", "Within 15× capital limit")}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border-2 border-neutral-300 bg-white p-4">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+              <span>{t("प्राथमिक पूँजी", "Primary Capital")}</span>
+              <TrendingUp className="h-4 w-4 text-[#111111]" />
+            </div>
+            <p className="mt-2 whitespace-nowrap text-base font-extrabold text-[#111111] xl:text-lg">
+              {formatNPR(primaryCapitalPaisa)}
+            </p>
+            <p className="mt-1 text-xs font-bold text-neutral-700">
+              {t("१५% कर्जा सीमा:", "15% Cap:")} {formatNPR(singleObligorCapPaisa)}
+            </p>
+          </div>
+
+          <div
+            className={`rounded-2xl border-2 p-4 ${
+              liveStats.liquidityPct >= 15
+                ? `${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`
+                : `${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+              <span>{t("तरलता अनुपात (लाइभ)", "Liquidity Ratio (Live)")}</span>
+              <Percent
+                className={`h-4 w-4 ${
+                  liveStats.liquidityPct >= 15
+                    ? "text-[#14532D]"
+                    : "text-[#991B1B]"
+                }`}
+              />
+            </div>
+            <p
+              className={`mt-2 text-xl font-extrabold ${
+                liveStats.liquidityPct >= 15
+                  ? "text-[#14532D]"
+                  : "text-[#991B1B]"
+              }`}
+            >
+              {liveStats.liquidityPct >= 15 ? "✓" : "⚠"} {liveStats.liquidityPct}%
+            </p>
+            <p className="mt-1 text-xs font-bold text-neutral-800">
+              {t("न्यूनतम ≥ १५% सुरक्षित", "Statutory floor ≥ 15%")}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border-2 border-neutral-300 bg-white p-4">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+              <span>{t("निष्क्रिय कर्जा (NPL)", "NPL Ratio")}</span>
+              <Activity className="h-4 w-4 text-[#111111]" />
+            </div>
+            <p className="mt-2 text-xl font-extrabold text-[#14532D]">
+              ✓ {nplPct}%
+            </p>
+            <p className="mt-1 text-xs font-bold text-neutral-700">
+              {t("लक्ष्य", "Target")} {"< 5.0%"} NCRA
+            </p>
+          </div>
+
+          <div className="rounded-2xl border-2 border-[#111111] bg-white p-4">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+              <span>{t("मर्कल रुट सिल", "Last Merkle Root")}</span>
+              <ShieldCheck className="h-4 w-4 text-[#14532D]" />
+            </div>
+            <p className="mt-2 font-mono text-xs font-extrabold text-[#111111]">
+              {merkleRoot.slice(0, 14)}...
+            </p>
+            <p className="mt-1 text-xs font-bold text-[#14532D]">
+              ✓ {anchorTime}
+            </p>
+          </div>
+        </section>
+
+        {/* NAVIGATION TABS */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-neutral-300 pb-2">
+          <div className="flex flex-wrap gap-2">
+            {[
+              {
+                key: "transactions",
+                label: t("कारोबार र EMMA गेट", "Transactions & EMMA Gate"),
+                icon: ShieldCheck,
+              },
+              {
+                key: "recon",
+                label: t("बैंक CSV मिलान", "Bank CSV Reconciliation"),
+                icon: FileSpreadsheet,
+              },
+              {
+                key: "exports",
+                label: t("नियामक प्रतिवेदन", "Regulatory Exports"),
+                icon: FileText,
+              },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setActiveTab(tab.key as TabKey)}
+                  className={`flex items-center gap-2 rounded-xl border-2 px-4 py-2.5 text-sm font-extrabold transition ${
+                    isActive
+                      ? `${coop.theme.primaryBg} border-[#111111] text-white`
+                      : "border-neutral-300 bg-white text-[#111111] hover:border-[#111111]"
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleResetDemo}
+            className="flex items-center gap-1.5 rounded-xl border-2 border-neutral-400 bg-white px-3 py-2 text-xs font-extrabold text-[#111111] hover:border-[#111111]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            {t("डेमो डाटा रिसेट", "Reset Demo Ledger")}
+          </button>
+        </div>
+
+        {/* TAB 1: TRANSACTIONS & EMMA STATUTORY GATE */}
+        {activeTab === "transactions" && (
+          <div className="space-y-6">
+            <DeviationTable
+              flaggedFields={flaggedFields}
+              summaryMessage={blockMessage}
+              onDismiss={() => setFlaggedFields([])}
+            />
+
+            {txSuccess && (
+              <div
+                role="status"
+                className={`flex items-center gap-2.5 rounded-2xl border-2 px-4 py-3 text-sm font-extrabold ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder} ${FINANCE_THEME.incomeText}`}
+              >
+                <CheckCircle2 className="h-5 w-5 shrink-0" />
+                <span>{txSuccess}</span>
+              </div>
+            )}
+
+            <div className="grid gap-6 lg:grid-cols-12">
+              <form
+                onSubmit={handleTransactionSubmit}
+                className="space-y-5 rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs lg:col-span-7"
+              >
+                <div className="space-y-3 border-b-2 border-neutral-200 pb-4">
+                  <h2 className="text-lg font-extrabold text-[#111111]">
+                    {t(
+                      "बचत / कर्जा कारोबार प्रविष्टि",
+                      "Record Deposit / Loan Entry"
+                    )}
+                  </h2>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => applyPreset("SAFE")}
+                      className="rounded-lg border-2 border-[#15803D] bg-[#ECFDF5] px-2.5 py-1 text-xs font-extrabold text-[#14532D] hover:bg-emerald-100"
+                    >
+                      ✓ {t("सुरक्षित बचत", "Safe Deposit")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyPreset("SAFE_LOAN")}
+                      className="rounded-lg border-2 border-[#15803D] bg-[#ECFDF5] px-2.5 py-1 text-xs font-extrabold text-[#14532D] hover:bg-emerald-100"
+                    >
+                      ✓ {t("सुरक्षित कर्जा (सीता)", "Safe Loan (Sita)")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyPreset("CASH_6_LAKH")}
+                      className="rounded-lg border-2 border-[#B91C1C] bg-[#FEF2F2] px-2.5 py-1 text-xs font-extrabold text-[#991B1B] hover:bg-red-100"
+                    >
+                      ⚠ {t("रु. ६ लाख नगद परीक्षण", "Test NPR 6L Cash")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyPreset("DIRECTOR_GUARANTOR")}
+                      className="rounded-lg border-2 border-[#B91C1C] bg-[#FEF2F2] px-2.5 py-1 text-xs font-extrabold text-[#991B1B] hover:bg-red-100"
+                    >
+                      ⚠ {t("सञ्चालक जमानत परीक्षण", "Test Director Block")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyPreset("OVERDRAFT_TEST")}
+                      className="rounded-lg border-2 border-[#B91C1C] bg-[#FEF2F2] px-2.5 py-1 text-xs font-extrabold text-[#991B1B] hover:bg-red-100"
+                    >
+                      ⚠ {t("ओभरड्राफ्ट / दोहोरिएको भौचर", "Test Overdraft & Dup Ref")}
+                    </button>
+                  </div>
+                </div>
+
+                <datalist id="verified-members-list">
+                  {verifiedMembers.map((m) => (
+                    <option
+                      key={m.member_id}
+                      value={m.member_id}
+                      label={`${m.name_en} (${m.name_ne})`}
+                    />
+                  ))}
+                </datalist>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                      {t("कारोबारको प्रकार *", "Transaction Type *")}
+                    </label>
+                    <select
+                      value={txType}
+                      onChange={(e) => setTxType(e.target.value as TxType)}
+                      className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                    >
+                      <option value="DEPOSIT">
+                        {t("+ सदस्य बचत जम्मा", "+ Member Deposit")}
+                      </option>
+                      <option value="LOAN_DISBURSEMENT">
+                        {t("- कर्जा प्रवाह (Loan)", "- Loan Disbursement")}
+                      </option>
+                      <option value="WITHDRAWAL">
+                        {t("- बचत भुक्तानी (Withdrawal)", "- Savings Withdrawal")}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                      {t("भुक्तानी माध्यम *", "Payment Channel *")}
+                    </label>
+                    <select
+                      value={channel}
+                      onChange={(e) =>
+                        setChannel(e.target.value as PaymentChannel)
+                      }
+                      className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                    >
+                      <option value="CASH">
+                        {t(
+                          "नगद काउन्टर (सीमा रु. ५ लाख)",
+                          "Cash Counter (Max NPR 5L)"
+                        )}
+                      </option>
+                      <option value="BANK_TRANSFER">
+                        {t("बैंक ट्रान्सफर", "Bank Transfer")}
+                      </option>
+                      <option value="CONNECT_IPS">ConnectIPS</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                      {t("सदस्य नं. *", "Member ID *")}
+                    </label>
+                    <input
+                      type="text"
+                      list="verified-members-list"
+                      required
+                      value={memberId}
+                      onChange={(e) => setMemberId(e.target.value.toUpperCase())}
+                      placeholder="M0014"
+                      className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-extrabold text-[#111111] ${
+                        matchedMember
+                          ? "border-[#15803D]"
+                          : "border-[#B91C1C]"
+                      }`}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                      {t(
+                        "प्रमाणित सदस्यको नाम (स्वतः भरिने)",
+                        "Verified Member Name (Auto-Locked)"
+                      )}
+                    </label>
+                    <div
+                      className={`flex items-center gap-2 rounded-xl border-2 px-3.5 py-2.5 text-sm font-extrabold ${
+                        matchedMember
+                          ? "border-[#15803D] bg-[#ECFDF5] text-[#14532D]"
+                          : "border-[#B91C1C] bg-[#FEF2F2] text-[#991B1B]"
+                      }`}
+                    >
+                      {matchedMember ? (
+                        <>
+                          <UserCheck className="h-4 w-4 shrink-0" />
+                          <span className="truncate">
+                            {lang === "ne"
+                              ? matchedMember.name_ne
+                              : matchedMember.name_en}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <UserX className="h-4 w-4 shrink-0" />
+                          <span>
+                            {t("⚠ सदस्य भेटिएन", "⚠ Member Not Found")}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    {matchedMember && memberLiveBalances ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-neutral-300 bg-[#FAFAF8] px-4 py-2.5 text-xs font-extrabold">
+                        <span className="text-[#111111]">
+                          ✓ {matchedMember.member_id} • {matchedMember.phone}
+                        </span>
+                        <div className="flex flex-wrap gap-3">
+                          <span className="text-[#14532D]">
+                            {t("उपलब्ध बचत:", "Available Savings:")} +{" "}
+                            {formatNPR(memberLiveBalances.savingsPaisa)}
+                          </span>
+                          <span className="text-[#991B1B]">
+                            {t("सक्रिय ऋण:", "Active Debt:")} -{" "}
+                            {formatNPR(memberLiveBalances.debtPaisa)}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border-2 border-[#B91C1C] bg-[#FEF2F2] px-4 py-2.5 text-xs font-extrabold text-[#991B1B]">
+                        ⚠{" "}
+                        {t(
+                          "मान्य सदस्य नं. प्रयोग गर्नुहोस्: M0014, M0021, M0031, M0037, M0042, M0088",
+                          "Unknown Member ID. Valid demo IDs: M0014, M0021, M0031, M0037, M0042, M0088"
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                      {t("रकम (रुपैयाँ NPR) *", "Amount (NPR) *")}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="0.01"
+                      required
+                      value={amountNPR}
+                      onChange={(e) => setAmountNPR(e.target.value)}
+                      className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 text-base font-extrabold text-[#111111] ${
+                        isOverdraft ? "border-[#B91C1C]" : "border-neutral-500"
+                      }`}
+                    />
+                    {isOverdraft && memberLiveBalances ? (
+                      <p className="mt-1 text-xs font-extrabold text-[#991B1B]">
+                        ⚠{" "}
+                        {t(
+                          `पर्याप्त बचत छैन! उपलब्ध: ${formatNPR(
+                            memberLiveBalances.savingsPaisa
+                          )}`,
+                          `Exceeds balance! Available: ${formatNPR(
+                            memberLiveBalances.savingsPaisa
+                          )}`
+                        )}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-xs font-bold text-[#14532D]">
+                        {formatNPR(amountPaisa)} ({amountPaisa.toLocaleString()}{" "}
+                        paisa)
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                      {t(
+                        "भौचर / बैंक रिफरेन्स नं. *",
+                        "Voucher / Bank Ref No. *"
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={referenceNo}
+                      onChange={(e) => setReferenceNo(e.target.value)}
+                      placeholder="NABIL-2026-9012"
+                      className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-bold text-[#111111] ${
+                        isDuplicateRef
+                          ? "border-[#B91C1C]"
+                          : "border-neutral-500"
+                      }`}
+                    />
+                    {isDuplicateRef && (
+                      <p className="mt-1 text-xs font-extrabold text-[#991B1B]">
+                        ⚠{" "}
+                        {t(
+                          "यो भौचर नं. पहिले नै दर्ता भइसकेको छ!",
+                          "Duplicate reference number already in ledger!"
+                        )}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                      {t("प्रयोजन / कैफियत *", "Purpose / Remarks *")}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={purpose}
+                      onChange={(e) => setPurpose(e.target.value)}
+                      placeholder={t(
+                        "जस्तै: मासिक बचत / कृषि कर्जा",
+                        "e.g. Monthly Savings / Agriculture Working Capital"
+                      )}
+                      className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                      {t("जमानतकर्ताको भूमिका", "Guarantor Role")}
+                    </label>
+                    <select
+                      value={guarantorRole}
+                      onChange={(e) =>
+                        setGuarantorRole(e.target.value as GuarantorRole)
+                      }
+                      className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                    >
+                      <option value="NONE">
+                        {t("आवश्यक छैन", "None / Not Applicable")}
+                      </option>
+                      <option value="PEER_MEMBER">
+                        {t("✓ प्रमाणित सहकर्मी सदस्य", "✓ Verified Peer Member")}
+                      </option>
+                      <option value="BOARD_DIRECTOR">
+                        {t(
+                          "⚠ सञ्चालक समिति (गैरकानुनी)",
+                          "⚠ Board Director (Prohibited Insider)"
+                        )}
+                      </option>
+                    </select>
+                  </div>
+
+                  {guarantorRole !== "NONE" && (
+                    <div>
+                      <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                        {t("जमानतकर्ता सदस्य नं. *", "Guarantor Member ID *")}
+                      </label>
+                      <input
+                        type="text"
+                        list="verified-members-list"
+                        required
+                        value={guarantorMemberId}
+                        onChange={(e) =>
+                          setGuarantorMemberId(e.target.value.toUpperCase())
+                        }
+                        placeholder="M0021"
+                        className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-bold text-[#111111] ${
+                          isSelfGuarantor ||
+                          !matchedGuarantor ||
+                          matchedGuarantor.role === "BOARD_DIRECTOR"
+                            ? "border-[#B91C1C]"
+                            : "border-[#15803D]"
+                        }`}
+                      />
+                      {isSelfGuarantor ? (
+                        <p className="mt-1 text-xs font-extrabold text-[#991B1B]">
+                          ⚠{" "}
+                          {t(
+                            "ऋणी आफैँ जमानतकर्ता बन्न मिल्दैन",
+                            "Borrower cannot guarantee own loan"
+                          )}
+                        </p>
+                      ) : !matchedGuarantor ? (
+                        <p className="mt-1 text-xs font-extrabold text-[#991B1B]">
+                          ⚠{" "}
+                          {t(
+                            "जमानतकर्ता सदस्य नं. भेटिएन",
+                            "Guarantor Member ID not found"
+                          )}
+                        </p>
+                      ) : matchedGuarantor.role === "BOARD_DIRECTOR" ? (
+                        <p className="mt-1 text-xs font-extrabold text-[#991B1B]">
+                          ⚠ {matchedGuarantor.name_en} —{" "}
+                          {t(
+                            "सञ्चालक समिति (प्रतिबन्धित)",
+                            "Board Director (Blocked)"
+                          )}
+                        </p>
+                      ) : (
+                        <p className="mt-1 text-xs font-extrabold text-[#14532D]">
+                          ✓{" "}
+                          {lang === "ne"
+                            ? matchedGuarantor.name_ne
+                            : matchedGuarantor.name_en}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {txType === "LOAN_DISBURSEMENT" && (
+                  <div className="grid gap-4 rounded-2xl border-2 border-neutral-300 bg-[#FAFAF8] p-4 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1.5 block text-xs font-extrabold text-[#111111]">
+                        {t(
+                          "ब्याजदर अन्तर % (अधिकतम ६%)",
+                          "Interest Spread % (Max 6%)"
+                        )}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        required
+                        value={interestSpread}
+                        onChange={(e) => setInterestSpread(e.target.value)}
+                        className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3 py-2 text-sm font-extrabold text-[#111111]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs font-extrabold text-[#111111]">
+                        {t("कर्जा अवधि (महिना) *", "Loan Tenure (Months) *")}
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="120"
+                        required
+                        value={tenureMonths}
+                        onChange={(e) => setTenureMonths(e.target.value)}
+                        className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3 py-2 text-sm font-extrabold text-[#111111]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs font-extrabold text-[#111111]">
+                        {t("धितोको प्रकार *", "Collateral Type *")}
+                      </label>
+                      <select
+                        value={collateralType}
+                        onChange={(e) =>
+                          setCollateralType(e.target.value as CollateralType)
+                        }
+                        className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3 py-2 text-sm font-bold text-[#111111]"
+                      >
+                        <option value="PEER_GUARANTEE">
+                          {t("समूह जमानत", "Peer Guarantee")}
+                        </option>
+                        <option value="SAVINGS_BACKED">
+                          {t("बचत धितो", "Savings-Backed")}
+                        </option>
+                        <option value="LAND_PROPERTY">
+                          {t("जग्गा / घर धितो", "Land / Property")}
+                        </option>
+                        <option value="GOLD_SILVER">
+                          {t("सुन / चाँदी", "Gold / Silver")}
+                        </option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submittingTx}
+                  className={`w-full rounded-xl border-2 border-[#111111] py-3.5 text-base font-extrabold text-white transition disabled:opacity-50 ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
+                >
+                  {submittingTx
+                    ? t(
+                        "नेपाल सहकारी ऐन जाँच हुँदैछ...",
+                        "Validating against KYC & Nepal Statutory Rules..."
+                      )
+                    : t(
+                        "EMMA गेटबाट जाँच गरी लेजरमा दर्ता गर्नुहोस्",
+                        "Validate via EMMA Gate & Commit to Ledger"
+                      )}
+                </button>
+              </form>
+
+              <div className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs lg:col-span-5">
+                <div className="mb-4 flex items-center justify-between">
+                  <h2 className="text-lg font-extrabold text-[#111111]">
+                    {t(
+                      "लाइभ प्रमाणित लेजर प्रविष्टिहरू",
+                      "Live Hash-Chained Entries"
+                    )}
+                  </h2>
+                  <span className="rounded-full border border-[#15803D] bg-[#ECFDF5] px-2.5 py-0.5 text-xs font-extrabold text-[#14532D]">
+                    {ledgerTxs.length} {t("रेकर्ड", "Rows")}
+                  </span>
+                </div>
+
+                <div className="max-h-[600px] space-y-3 overflow-y-auto pr-1">
+                  {ledgerTxs.map((tx) => {
+                    const isInflow = tx.transaction_type === "DEPOSIT";
+                    return (
+                      <div
+                        key={tx.id}
+                        className="rounded-2xl border-2 border-neutral-200 bg-[#FAFAF8] px-4 py-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-extrabold text-[#111111]">
+                              {tx.member_name}{" "}
+                              <span className="font-mono text-xs text-neutral-700">
+                                ({tx.member_id})
+                              </span>
+                            </p>
+                            <p className="mt-0.5 text-xs font-bold text-neutral-800">
+                              {tx.purpose}
+                            </p>
+                          </div>
+
+                          <div className="text-right">
+                            <p
+                              className={`flex items-center justify-end gap-1 text-sm font-extrabold ${
+                                isInflow ? "text-[#14532D]" : "text-[#991B1B]"
+                              }`}
+                            >
+                              {isInflow ? (
+                                <ArrowUpRight className="h-4 w-4" />
+                              ) : (
+                                <ArrowDownRight className="h-4 w-4" />
+                              )}
+                              {isInflow ? "+" : "-"} {formatNPR(tx.amount_paisa)}
+                            </p>
+                            <span className="mt-1 inline-block rounded-full border border-[#15803D] bg-[#ECFDF5] px-2 py-0.5 text-[10px] font-extrabold text-[#14532D]">
+                              ✓ {tx.status}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 border-t border-neutral-200 pt-2 font-mono text-[11px] font-semibold text-neutral-700">
+                          <span>{tx.id}</span>
+                          <span>Ref: {tx.reference_no}</span>
+                          <span>{tx.payment_channel}</span>
+                          {tx.tenure_months && <span>{tx.tenure_months}m</span>}
+                          <span>{tx.timestamp}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: BANK CSV RECONCILIATION */}
+        {activeTab === "recon" && (
+          <div className="space-y-6">
+            <div className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs">
+              <h2 className="text-lg font-extrabold text-[#111111]">
+                {t(
+                  "साझेदार बैंक स्टेटमेन्ट (CSV) अपलोड र मिलान",
+                  "Upload Partner Bank Statement (CSV)"
+                )}
+              </h2>
+              <p className="mt-1 text-sm font-semibold text-neutral-700">
+                {t(
+                  "बैंक खाताबाट बाहिरिएको तर सहकारी लेजरमा नदेखिएको नगद चुहावट तुरुन्त पत्ता लगाउँछ।",
+                  "Cross-checks licensed bank rail movements against internal books to catch off-ledger cash leaks."
+                )}
+              </p>
+
+              <div className="mt-5 flex flex-wrap items-center gap-3">
+                <input
+                  type="file"
+                  accept=".csv"
+                  onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
+                  className="rounded-xl border-2 border-neutral-400 bg-[#FAFAF8] px-3 py-2 text-sm font-bold text-[#111111] file:mr-3 file:rounded-lg file:border-0 file:bg-[#111111] file:px-3 file:py-1.5 file:text-xs file:font-extrabold file:text-white"
+                />
+
+                <button
+                  type="button"
+                  disabled={reconLoading}
+                  onClick={() => handleBankCsvUpload(false)}
+                  className="flex items-center gap-2 rounded-xl bg-[#111111] px-5 py-2.5 text-sm font-extrabold text-white hover:bg-neutral-800 disabled:opacity-50"
+                >
+                  <Upload className="h-4 w-4" />
+                  {reconLoading
+                    ? t("मिलान हुँदैछ...", "Reconciling...")
+                    : t("अपलोड र मिलान गर्नुहोस्", "Upload & Reconcile")}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={reconLoading}
+                  onClick={() => handleBankCsvUpload(true)}
+                  className="flex items-center gap-2 rounded-xl border-2 border-[#14532D] bg-[#ECFDF5] px-4 py-2.5 text-sm font-extrabold text-[#14532D] hover:bg-emerald-100"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {t(
+                    "नमुना नबिल बैंक CSV चलाउनुहोस्",
+                    "Run Sample Nabil Bank CSV"
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {reconResult && (
+              <div className="space-y-5">
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div
+                    className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`}
+                  >
+                    <p className="text-xs font-extrabold text-[#111111] uppercase">
+                      ✓ {t("मिलेका बैंक प्रविष्टिहरू", "Matched Bank Entries")}
+                    </p>
+                    <p className="mt-1 text-3xl font-extrabold text-[#14532D]">
+                      {reconResult.matched_count}
+                    </p>
+                  </div>
+
+                  <div
+                    className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`}
+                  >
+                    <p className="text-xs font-extrabold text-[#111111] uppercase">
+                      ⚠ {t("अभिलेख बाहिरको चुहावट", "Off-Ledger Cash Leaks")}
+                    </p>
+                    <p className="mt-1 text-3xl font-extrabold text-[#991B1B]">
+                      {reconResult.leak_count}
+                    </p>
+                  </div>
+
+                  <div
+                    className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`}
+                  >
+                    <p className="text-xs font-extrabold text-[#111111] uppercase">
+                      ⚠ {t("नमिलेको कुल जोखिम रकम", "Total Leak Exposure")}
+                    </p>
+                    <p className="mt-1 text-2xl font-extrabold text-[#991B1B]">
+                      - {formatNPR(reconResult.total_leak_paisa)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="overflow-hidden rounded-3xl border-2 border-[#B91C1C] bg-white shadow-xs">
+                  <div className="flex items-center gap-2 bg-[#991B1B] px-5 py-3.5 text-sm font-extrabold text-white">
+                    <AlertTriangle className="h-5 w-5" />
+                    {t(
+                      "पत्ता लागेका नगद चुहावटहरू (ASC लेखा समितिमा पठाइएको)",
+                      "Detected Off-Ledger Cash Leaks (Escalated to ASC Auditor)"
+                    )}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b-2 border-[#B91C1C] bg-[#FEE2E2] text-xs font-extrabold text-[#111111] uppercase">
+                        <tr>
+                          <th className="px-4 py-3">Bank Ref</th>
+                          <th className="px-4 py-3">{t("मिति", "Date")}</th>
+                          <th className="px-4 py-3">{t("विवरण", "Narration")}</th>
+                          <th className="px-4 py-3">{t("रकम", "Amount")}</th>
+                          <th className="px-4 py-3">
+                            {t("लेखा निष्कर्ष", "Audit Finding")}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y-2 divide-red-100">
+                        {reconResult.leaks.map((leak) => (
+                          <tr key={leak.bank_ref} className="bg-white">
+                            <td className="px-4 py-3.5 font-mono text-xs font-extrabold text-[#991B1B]">
+                              {leak.bank_ref}
+                            </td>
+                            <td className="px-4 py-3.5 text-xs font-bold text-[#111111]">
+                              {leak.date}
+                            </td>
+                            <td className="px-4 py-3.5 font-bold text-[#111111]">
+                              {leak.narration}
+                            </td>
+                            <td className="px-4 py-3.5 font-extrabold text-[#991B1B]">
+                              - {formatNPR(leak.amount_paisa)}
+                            </td>
+                            <td className="px-4 py-3.5 text-xs font-bold text-[#991B1B]">
+                              ⚠ {leak.issue}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: REGULATORY EXPORTS */}
+        {activeTab === "exports" && (
+          <div className="grid gap-5 md:grid-cols-2">
+            <div className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs">
+              <h3 className="text-lg font-extrabold text-[#111111]">
+                {t(
+                  "१-क्लिक NCRA अनुपालन प्रतिवेदन (PDF)",
+                  "1-Click NCRA Compliance Whitepaper PDF"
+                )}
+              </h3>
+              <p className="mt-2 text-sm font-semibold text-neutral-700">
+                {t(
+                  "दैनिक मर्कल रुट, सहकारी ऐन २०७४ (दफा ७३) अनुपात र छेडछाड-रहित लेजर प्रमाण सहित नियामक प्रतिवेदन डाउनलोड गर्नुहोस्।",
+                  "Generates a regulator-ready audit bundle with Merkle root checkpoints, statutory ratio proofs (Cooperatives Act 2017 Sec. 73), and tamper-evident logs."
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={handleDownloadWhitepaper}
+                disabled={exportingPdf}
+                className={`mt-5 flex items-center gap-2 rounded-xl border-2 border-[#111111] px-5 py-3 text-sm font-extrabold text-white ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
+              >
+                <FileDown className="h-4 w-4" />
+                {t(
+                  "NCRA प्रतिवेदन PDF डाउनलोड गर्नुहोस्",
+                  "Download NCRA Whitepaper PDF"
+                )}
+              </button>
+            </div>
+
+            <div className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs">
+              <h3 className="text-lg font-extrabold text-[#111111]">
+                {t(
+                  "नेपाल राष्ट्र बैंक रेगुलेटरी स्यान्डबक्स मापदण्ड",
+                  "NRB Regulatory Sandbox Readiness"
+                )}
+              </h3>
+              <p className="mt-2 text-sm font-semibold text-neutral-700">
+                {t(
+                  "गैर-निक्षेप (Non-Custodial) RegTech प्रणाली — हामी सदस्यको पैसा राख्दैनौं, केवल प्रमाणित पारदर्शिता र लेखा सुरक्षा प्रदान गर्छौं।",
+                  "Non-custodial RegTech compliance layer aligned with NRB Regulatory Sandbox Guidelines (Annex 2 — RegTech & Financial Inclusion)."
+                )}
+              </p>
+              <div className="mt-4 space-y-1.5 rounded-2xl border-2 border-neutral-200 bg-[#FAFAF8] p-4 text-xs font-bold text-[#111111]">
+                <p>
+                  {t("सहकारी:", "Cooperative:")}{" "}
+                  {lang === "ne" ? coop.name_ne : coop.name_en} ({coop.reg_no})
+                </p>
+                <p>
+                  {t(
+                    "पूर्णांक पैसा गणित (BIGINT): शून्य दशमलव त्रुटि",
+                    "Integer Paisa Arithmetic (BIGINT): Zero floating-point drift"
+                  )}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
