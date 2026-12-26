@@ -1,57 +1,92 @@
-import { formatNPR } from "@/lib/api";
+import { formatNPR, localizeDigits } from "@/lib/api";
+
+export type StatementLang = "ne" | "en";
 
 export interface StatementRow {
   date: string;
   refNo: string;
-  particulars: string;
-  debitPaisa: number; // Outflow / Withdrawal / Loan
-  creditPaisa: number; // Inflow / Deposit / Repayment
+  particulars_en: string;
+  particulars_ne?: string;
+  debitPaisa: number; // Outflow / Withdrawal / Loan (Red)
+  creditPaisa: number; // Inflow / Deposit / Repayment (Green)
   balancePaisa: number;
 }
 
 export interface StatementMeta {
-  coopName: string;
-  coopAddress: string;
-  accountHolder: string;
+  coopName_en: string;
+  coopName_ne: string;
+  coopAddress_en: string;
+  coopAddress_ne: string;
+  accountHolder_en: string;
+  accountHolder_ne: string;
   accountId: string;
   phone: string;
-  statementTitle: string;
+  statementTitle_en: string;
+  statementTitle_ne: string;
   closingBalancePaisa: number;
 }
 
+function paisaToDecimalString(paisa: number, lang: StatementLang): string {
+  const safe = Math.max(0, Math.round(paisa));
+  const whole = Math.floor(safe / 100);
+  const frac = String(safe % 100).padStart(2, "0");
+  return localizeDigits(`${whole}.${frac}`, lang);
+}
+
 /**
- * 1. Downloads a clean CSV file (opens in Excel / Google Sheets).
+ * 1. Downloads an exact CSV statement in either English or Nepali.
  */
 export function downloadStatementCSV(
   meta: StatementMeta,
   rows: StatementRow[],
-  filename: string
+  filename: string,
+  statementLang: StatementLang = "en"
 ) {
-  const escapeCsv = (val: string | number) => {
-    const str = String(val).replace(/"/g, '""');
-    return `"${str}"`;
-  };
+  const isNe = statementLang === "ne";
+  const escapeCsv = (val: string | number) =>
+    `"${String(val).replace(/"/g, '""')}"`;
 
-  const headers = [
-    "Date",
-    "Reference No.",
-    "Particulars",
-    "Debit (NPR)",
-    "Credit (NPR)",
-    "Balance (NPR)",
-  ];
+  const headers = isNe
+    ? [
+        "मिति",
+        "भौचर / रिफरेन्स नं.",
+        "विवरण",
+        "झिकेको / ऋण (रु.)",
+        "जम्मा / आय (रु.)",
+        "बाँकी मौज्दात (रु.)",
+      ]
+    : [
+        "Date",
+        "Reference No.",
+        "Particulars",
+        "Debit / Outflow (NPR)",
+        "Credit / Inflow (NPR)",
+        "Running Balance (NPR)",
+      ];
+
+  const metaLine = isNe
+    ? [
+        `संस्था: ${meta.coopName_ne}`,
+        `खातावाला: ${meta.accountHolder_ne} (${localizeDigits(meta.accountId, "ne")})`,
+        `फोन: ${localizeDigits(meta.phone, "ne")}`,
+      ]
+    : [
+        `Cooperative: ${meta.coopName_en}`,
+        `Account Holder: ${meta.accountHolder_en} (${meta.accountId})`,
+        `Phone: ${meta.phone}`,
+      ];
 
   const lines = [
-    [`Cooperative: ${meta.coopName}`, `Account: ${meta.accountHolder} (${meta.accountId})`].map(escapeCsv).join(","),
+    metaLine.map(escapeCsv).join(","),
     headers.map(escapeCsv).join(","),
     ...rows.map((r) =>
       [
-        r.date,
-        r.refNo,
-        r.particulars,
-        r.debitPaisa > 0 ? (r.debitPaisa / 100).toFixed(2) : "",
-        r.creditPaisa > 0 ? (r.creditPaisa / 100).toFixed(2) : "",
-        (r.balancePaisa / 100).toFixed(2),
+        localizeDigits(r.date, statementLang),
+        localizeDigits(r.refNo, statementLang),
+        isNe ? r.particulars_ne || r.particulars_en : r.particulars_en,
+        r.debitPaisa > 0 ? paisaToDecimalString(r.debitPaisa, statementLang) : "",
+        r.creditPaisa > 0 ? paisaToDecimalString(r.creditPaisa, statementLang) : "",
+        paisaToDecimalString(r.balancePaisa, statementLang),
       ]
         .map(escapeCsv)
         .join(",")
@@ -64,95 +99,107 @@ export function downloadStatementCSV(
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = filename.endsWith(".csv") ? filename : `${filename}.csv`;
+  const suffix = isNe ? "_NE" : "_EN";
+  a.download = filename.replace(/\.csv$/i, "") + `${suffix}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
 /**
  * 2. Opens an Elderly-Friendly, Large-Font Bank Passbook Statement Sheet
- *    (ready to Print or Save as PDF — just like a Nepali bank passbook).
+ *    in the user's chosen language (Nepali or English) with Navy & Gold header
+ *    and Green Credit / Red Debit rows.
  */
 export function openPrintableBankStatement(
   meta: StatementMeta,
-  rows: StatementRow[]
+  rows: StatementRow[],
+  statementLang: StatementLang = "en"
 ) {
-  const win = window.open("", "_blank", "width=900,height=720");
+  const win = window.open("", "_blank", "width=940,height=760");
   if (!win) return;
 
-  const today = new Date().toLocaleDateString("en-NP", {
+  const isNe = statementLang === "ne";
+  const todayRaw = new Date().toLocaleDateString(isNe ? "ne-NP" : "en-NP", {
     year: "numeric",
     month: "long",
     day: "numeric",
   });
+  const today = localizeDigits(todayRaw, statementLang);
+
+  const coopName = isNe ? meta.coopName_ne : meta.coopName_en;
+  const coopAddress = isNe ? meta.coopAddress_ne : meta.coopAddress_en;
+  const holder = isNe ? meta.accountHolder_ne : meta.accountHolder_en;
+  const title = isNe ? meta.statementTitle_ne : meta.statementTitle_en;
 
   const rowsHtml = rows
     .map(
       (r) => `
       <tr>
-        <td>${r.date}</td>
-        <td class="mono">${r.refNo}</td>
-        <td><strong>${r.particulars}</strong></td>
-        <td class="num debit">${r.debitPaisa > 0 ? "- " + formatNPR(r.debitPaisa) : "—"}</td>
-        <td class="num credit">${r.creditPaisa > 0 ? "+ " + formatNPR(r.creditPaisa) : "—"}</td>
-        <td class="num bal">${formatNPR(r.balancePaisa)}</td>
+        <td>${localizeDigits(r.date, statementLang)}</td>
+        <td class="mono">${localizeDigits(r.refNo, statementLang)}</td>
+        <td><strong>${isNe ? r.particulars_ne || r.particulars_en : r.particulars_en}</strong></td>
+        <td class="num debit">${r.debitPaisa > 0 ? "- " + formatNPR(r.debitPaisa, statementLang) : "—"}</td>
+        <td class="num credit">${r.creditPaisa > 0 ? "+ " + formatNPR(r.creditPaisa, statementLang) : "—"}</td>
+        <td class="num bal">${formatNPR(r.balancePaisa, statementLang)}</td>
       </tr>
     `
     )
     .join("");
 
   win.document.write(`<!DOCTYPE html>
-<html lang="en">
+<html lang="${statementLang}">
 <head>
   <meta charset="utf-8" />
-  <title>${meta.statementTitle} — ${meta.accountHolder}</title>
+  <title>${title} — ${holder}</title>
   <style>
-    body { font-family: Arial, sans-serif; color: #111; margin: 28px; background: #fff; font-size: 16px; line-height: 1.5; }
-    .header { border-bottom: 3px solid #111; padding-bottom: 14px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-start; }
-    h1 { margin: 0; font-size: 24px; }
-    .sub { margin: 4px 0 0; font-size: 14px; color: #333; }
-    .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; background: #f8f8f5; border: 2px solid #222; border-radius: 10px; padding: 14px; margin-bottom: 20px; font-size: 15px; }
+    body { font-family: Arial, "Noto Sans Devanagari", sans-serif; color: #0C2641; margin: 24px; background: #fff; font-size: 16px; line-height: 1.5; }
+    .banner { background: linear-gradient(90deg, #0C2641 0%, #1F3D61 60%, #0C2641 100%); color: #fff; border-bottom: 4px solid #C09840; border-radius: 12px; padding: 18px 22px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 22px; }
+    .sub { margin: 4px 0 0; font-size: 14px; color: #F5E6C4; }
+    .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; background: #F4F6FA; border: 2px solid #1F3D61; border-radius: 10px; padding: 14px; margin-bottom: 20px; font-size: 15px; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 15px; }
-    th, td { border: 1.5px solid #333; padding: 10px 12px; text-align: left; }
-    th { background: #111; color: #fff; font-size: 14px; text-transform: uppercase; }
-    tr:nth-child(even) { background: #fafaf7; }
+    th, td { border: 1.5px solid #1F3D61; padding: 10px 12px; text-align: left; }
+    th { background: #0C2641; color: #fff; font-size: 14px; }
+    tr:nth-child(even) { background: #F8FAFC; }
     .num { text-align: right; font-weight: bold; white-space: nowrap; }
-    .credit { color: #14532D; }
-    .debit { color: #991B1B; }
-    .bal { color: #111; background: #f1f5f9; }
+    .credit { color: #14532D; background: #ECFDF5; }
+    .debit { color: #991B1B; background: #FEF2F2; }
+    .bal { color: #0C2641; background: #EEF3F9; }
     .mono { font-family: monospace; font-size: 13px; }
-    .footer { margin-top: 24px; border-top: 2px dashed #555; padding-top: 12px; font-size: 13px; color: #333; display: flex; justify-content: space-between; }
-    .print-btn { background: #14532D; color: #fff; border: 2px solid #111; padding: 10px 18px; font-size: 15px; font-weight: bold; border-radius: 8px; cursor: pointer; }
-    @media print { .no-print { display: none; } body { margin: 12px; } }
+    .footer { margin-top: 24px; border-top: 2px solid #C09840; padding-top: 12px; font-size: 13px; color: #1F3D61; display: flex; justify-content: space-between; font-weight: bold; }
+    .print-btn { background: #C09840; color: #0C2641; border: 2px solid #fff; padding: 10px 18px; font-size: 15px; font-weight: bold; border-radius: 8px; cursor: pointer; }
+    @media print { .no-print { display: none; } body { margin: 10px; } }
   </style>
 </head>
 <body>
-  <div class="header">
+  <div class="banner">
     <div>
-      <h1>${meta.coopName}</h1>
-      <p class="sub">${meta.coopAddress} • <strong>${meta.statementTitle}</strong></p>
+      <h1>${coopName}</h1>
+      <p class="sub">${coopAddress} • <strong>${title}</strong></p>
     </div>
-    <button class="print-btn no-print" onclick="window.print()">Print / Save PDF</button>
+    <button class="print-btn no-print" onclick="window.print()">
+      ${isNe ? "प्रिन्ट / PDF सेभ गर्नुहोस्" : "Print / Save PDF"}
+    </button>
   </div>
 
   <div class="meta">
-    <div><strong>Account Holder:</strong> ${meta.accountHolder}</div>
-    <div><strong>Member / Group ID:</strong> ${meta.accountId}</div>
-    <div><strong>Phone Number:</strong> ${meta.phone}</div>
-    <div><strong>Statement Date:</strong> ${today}</div>
-    <div><strong>Closing Balance:</strong> <span class="credit">${formatNPR(meta.closingBalancePaisa)}</span></div>
-    <div><strong>Verification:</strong> SahakariShield Append-Only Ledger</div>
+    <div><strong>${isNe ? "खातावाला:" : "Account Holder:"}</strong> ${holder}</div>
+    <div><strong>${isNe ? "सदस्य / समूह नं.:" : "Member / Group ID:"}</strong> ${localizeDigits(meta.accountId, statementLang)}</div>
+    <div><strong>${isNe ? "फोन नम्बर:" : "Phone Number:"}</strong> ${localizeDigits(meta.phone, statementLang)}</div>
+    <div><strong>${isNe ? "स्टेटमेन्ट मिति:" : "Statement Date:"}</strong> ${today}</div>
+    <div><strong>${isNe ? "हालको बाँकी मौज्दात:" : "Closing Balance:"}</strong> <span style="color:#14532D;font-weight:bold;">${formatNPR(meta.closingBalancePaisa, statementLang)}</span></div>
+    <div><strong>${isNe ? "प्रमाणिकरण:" : "Verification:"}</strong> ${isNe ? "SahakariShield सुरक्षित लेजर" : "SahakariShield Tamper-Evident Ledger"}</div>
   </div>
 
   <table>
     <thead>
       <tr>
-        <th>Date</th>
-        <th>Ref No.</th>
-        <th>Particulars (विवरण)</th>
-        <th class="num">Debit (झिकेको)</th>
-        <th class="num">Credit (जम्मा)</th>
-        <th class="num">Balance (बाँकी)</th>
+        <th>${isNe ? "मिति" : "Date"}</th>
+        <th>${isNe ? "भौचर नं." : "Ref No."}</th>
+        <th>${isNe ? "विवरण" : "Particulars"}</th>
+        <th class="num">${isNe ? "झिकेको (-)" : "Debit (-)"}</th>
+        <th class="num">${isNe ? "जम्मा (+)" : "Credit (+)"}</th>
+        <th class="num">${isNe ? "बाँकी मौज्दात" : "Balance"}</th>
       </tr>
     </thead>
     <tbody>
@@ -161,8 +208,8 @@ export function openPrintableBankStatement(
   </table>
 
   <div class="footer">
-    <span>Powered by SahakariShield — Tamper-Evident Cooperative Passbook</span>
-    <span>Printed for Member Records</span>
+    <span>${isNe ? "Powered by SahakariShield — प्रमाणित सहकारी पासबुक विवरण" : "Powered by SahakariShield — Tamper-Evident Cooperative Passbook"}</span>
+    <span>${isNe ? "सदस्य अभिलेखको लागि" : "Printed for Member Records"}</span>
   </div>
 </body>
 </html>`);

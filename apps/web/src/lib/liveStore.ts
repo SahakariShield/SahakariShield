@@ -1,9 +1,15 @@
 /**
- * Shared Live Ledger Store + Verified Member Directory (Cross-Tab Sync).
- * Keeps /manager and /member synchronized in real time until the backend DB is connected.
+ * Shared Live Ledger Store + Verified & Newly Registered Member Directory.
+ * Exact integer-paisa accounting synced across /manager, /teller, and /member.
  */
 
-export type TxType = "DEPOSIT" | "LOAN_DISBURSEMENT" | "WITHDRAWAL";
+import type { AuthSession } from "@/lib/api";
+
+export type TxType =
+  | "DEPOSIT"
+  | "WITHDRAWAL"
+  | "LOAN_DISBURSEMENT"
+  | "LOAN_REPAYMENT";
 export type PaymentChannel = "CASH" | "BANK_TRANSFER" | "CONNECT_IPS";
 export type GuarantorRole = "NONE" | "PEER_MEMBER" | "BOARD_DIRECTOR";
 export type CollateralType =
@@ -22,6 +28,8 @@ export interface MemberRecord {
   role: "DEPOSITOR" | "BOARD_DIRECTOR";
   base_savings_paisa: number;
   base_debt_paisa: number;
+  share_capital_paisa: number;
+  is_fresh_signup?: boolean;
 }
 
 export interface LiveTransaction {
@@ -43,6 +51,20 @@ export interface LiveTransaction {
   status: "COMMITTED";
 }
 
+export interface StoredRegisteredUser {
+  member_id: string;
+  name_en: string;
+  name_ne: string;
+  phone: string;
+  password: string;
+  role: string;
+  coop_slug: string;
+}
+
+export const REGISTERED_USERS_KEY = "sahakarishield_registered_users_v1";
+const STORAGE_KEY = "sahakarishield_live_ledger_v1";
+const EVENT_NAME = "sahakarishield-ledger-change";
+
 export const VERIFIED_MEMBERS: Record<string, MemberRecord> = {
   M0014: {
     member_id: "M0014",
@@ -53,6 +75,7 @@ export const VERIFIED_MEMBERS: Record<string, MemberRecord> = {
     role: "DEPOSITOR",
     base_savings_paisa: 10000000, // NPR 1,00,000.00
     base_debt_paisa: 1500000, // NPR 15,000.00
+    share_capital_paisa: 1000000, // NPR 10,000.00
   },
   M0021: {
     member_id: "M0021",
@@ -61,8 +84,9 @@ export const VERIFIED_MEMBERS: Record<string, MemberRecord> = {
     name_ne: "कमला राई",
     phone: "9841334455",
     role: "DEPOSITOR",
-    base_savings_paisa: 18000000, // NPR 1,80,000.00
+    base_savings_paisa: 18000000,
     base_debt_paisa: 0,
+    share_capital_paisa: 1500000,
   },
   M0031: {
     member_id: "M0031",
@@ -71,8 +95,9 @@ export const VERIFIED_MEMBERS: Record<string, MemberRecord> = {
     name_ne: "दीपक महर्जन",
     phone: "9841667788",
     role: "DEPOSITOR",
-    base_savings_paisa: 8500000, // NPR 85,000.00
-    base_debt_paisa: 35000000, // NPR 3,50,000.00
+    base_savings_paisa: 8500000,
+    base_debt_paisa: 35000000,
+    share_capital_paisa: 1000000,
   },
   M0037: {
     member_id: "M0037",
@@ -81,8 +106,9 @@ export const VERIFIED_MEMBERS: Record<string, MemberRecord> = {
     name_ne: "रामबहादुर गुरुङ",
     phone: "9851223344",
     role: "DEPOSITOR",
-    base_savings_paisa: 24000000, // NPR 2,40,000.00
+    base_savings_paisa: 24000000,
     base_debt_paisa: 0,
+    share_capital_paisa: 2000000,
   },
   M0042: {
     member_id: "M0042",
@@ -91,8 +117,9 @@ export const VERIFIED_MEMBERS: Record<string, MemberRecord> = {
     name_ne: "हरिबहादुर थापा",
     phone: "9841990011",
     role: "DEPOSITOR",
-    base_savings_paisa: 62000000, // NPR 6,20,000.00
+    base_savings_paisa: 62000000,
     base_debt_paisa: 0,
+    share_capital_paisa: 2500000,
   },
   M0088: {
     member_id: "M0088",
@@ -101,8 +128,9 @@ export const VERIFIED_MEMBERS: Record<string, MemberRecord> = {
     name_ne: "प्रकाश कार्की",
     phone: "9851778899",
     role: "DEPOSITOR",
-    base_savings_paisa: 4500000, // NPR 45,000.00
-    base_debt_paisa: 10000000, // NPR 1,00,000.00
+    base_savings_paisa: 4500000,
+    base_debt_paisa: 10000000,
+    share_capital_paisa: 500000,
   },
   M0002: {
     member_id: "M0002",
@@ -111,22 +139,98 @@ export const VERIFIED_MEMBERS: Record<string, MemberRecord> = {
     name_ne: "नारायण श्रेष्ठ (सञ्चालक समिति)",
     phone: "9851001122",
     role: "BOARD_DIRECTOR",
-    base_savings_paisa: 50000000, // NPR 5,00,000.00
+    base_savings_paisa: 50000000,
     base_debt_paisa: 0,
+    share_capital_paisa: 5000000,
   },
 };
 
-export function getVerifiedMember(memberId: string): MemberRecord | null {
-  const key = memberId.trim().toUpperCase();
-  return VERIFIED_MEMBERS[key] || null;
+function getRegisteredMembersFromStorage(): MemberRecord[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(REGISTERED_USERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as StoredRegisteredUser[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((u) => ({
+      member_id: u.member_id.toUpperCase(),
+      coop_slug: u.coop_slug || "patan-saccos",
+      name_en: u.name_en,
+      name_ne: u.name_ne || u.name_en,
+      phone: u.phone,
+      role: "DEPOSITOR",
+      base_savings_paisa: 0,
+      base_debt_paisa: 0,
+      share_capital_paisa: 0,
+      is_fresh_signup: true,
+    }));
+  } catch {
+    return [];
+  }
 }
 
 export function getAllVerifiedMembers(): MemberRecord[] {
-  return Object.values(VERIFIED_MEMBERS);
+  const registered = getRegisteredMembersFromStorage();
+  const map = new Map<string, MemberRecord>();
+  for (const m of Object.values(VERIFIED_MEMBERS)) {
+    map.set(m.member_id, m);
+  }
+  for (const r of registered) {
+    if (!map.has(r.member_id)) {
+      map.set(r.member_id, r);
+    }
+  }
+  return Array.from(map.values());
 }
 
-const STORAGE_KEY = "sahakarishield_live_ledger_v1";
-const EVENT_NAME = "sahakarishield-ledger-change";
+export function getVerifiedMember(memberId: string): MemberRecord | null {
+  const key = memberId.trim().toUpperCase();
+  if (VERIFIED_MEMBERS[key]) return VERIFIED_MEMBERS[key];
+  const registered = getRegisteredMembersFromStorage();
+  return registered.find((m) => m.member_id === key) || null;
+}
+
+/**
+ * Resolves the currently logged-in user:
+ * - Fixed demo depositor (Sita Tamang) -> M0014 with demo balances
+ * - Any newly signed-up user (DB or local) -> their Member ID starting at NPR 0.00
+ */
+export function resolveSessionMember(session: AuthSession | null): MemberRecord {
+  if (!session) return VERIFIED_MEMBERS.M0014;
+
+  const sessionId = (
+    session.member_id ||
+    (session.token?.startsWith("local-jwt-")
+      ? session.token.replace("local-jwt-", "")
+      : "")
+  )
+    .trim()
+    .toUpperCase();
+
+  if (sessionId) {
+    const byId = getVerifiedMember(sessionId);
+    if (byId) return byId;
+  }
+
+  const all = getAllVerifiedMembers();
+  if (session.phone) {
+    const byPhone = all.find((m) => m.phone === session.phone);
+    if (byPhone) return byPhone;
+  }
+
+  return {
+    member_id: sessionId || "M-NEW",
+    coop_slug: session.coop_slug || "patan-saccos",
+    name_en: session.user_name || "New Member",
+    name_ne: session.user_name_ne || session.user_name || "नयाँ सदस्य",
+    phone: session.phone || "",
+    role: "DEPOSITOR",
+    base_savings_paisa: 0,
+    base_debt_paisa: 0,
+    share_capital_paisa: 0,
+    is_fresh_signup: true,
+  };
+}
 
 export const SEED_TRANSACTIONS: LiveTransaction[] = [
   {
@@ -137,7 +241,7 @@ export const SEED_TRANSACTIONS: LiveTransaction[] = [
     member_name: "Sita Tamang",
     transaction_type: "DEPOSIT",
     payment_channel: "BANK_TRANSFER",
-    amount_paisa: 2500000, // NPR 25,000.00
+    amount_paisa: 2500000,
     reference_no: "NABIL-2026-8841",
     purpose: "Monthly Regular Savings",
     guarantor_role: "NONE",
@@ -151,7 +255,7 @@ export const SEED_TRANSACTIONS: LiveTransaction[] = [
     member_name: "Dipak Maharjan",
     transaction_type: "LOAN_DISBURSEMENT",
     payment_channel: "CONNECT_IPS",
-    amount_paisa: 35000000, // NPR 3,50,000.00
+    amount_paisa: 35000000,
     reference_no: "CIPS-2026-4410",
     purpose: "Agriculture & Greenhouse Equipment",
     guarantor_role: "PEER_MEMBER",
@@ -196,7 +300,9 @@ export function resetLiveTransactions(): LiveTransaction[] {
 export function subscribeLiveLedger(callback: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const onStorage = (e: StorageEvent) => {
-    if (!e.key || e.key === STORAGE_KEY) callback();
+    if (!e.key || e.key === STORAGE_KEY || e.key === REGISTERED_USERS_KEY) {
+      callback();
+    }
   };
   window.addEventListener(EVENT_NAME, callback);
   window.addEventListener("storage", onStorage);
@@ -216,8 +322,7 @@ export function isDuplicateReference(
 }
 
 /**
- * Calculates live cooperative KPIs by applying newly added transactions
- * (beyond seed rows) on top of base cooperative figures.
+ * Exact integer-paisa KPI engine (zero floating-point rounding drift).
  */
 export function computeCoopLiveStats(
   baseDepositsPaisa: number,
@@ -229,7 +334,7 @@ export function computeCoopLiveStats(
 
   let depositsPaisa = baseDepositsPaisa;
   let liquidReservePaisa = Math.round(
-    (baseDepositsPaisa * baseLiquidityPct) / 100
+    (baseDepositsPaisa * Math.round(baseLiquidityPct * 100)) / 10000
   );
   let newLoansDisbursedPaisa = 0;
 
@@ -243,12 +348,15 @@ export function computeCoopLiveStats(
     } else if (tx.transaction_type === "LOAN_DISBURSEMENT") {
       newLoansDisbursedPaisa += tx.amount_paisa;
       liquidReservePaisa = Math.max(0, liquidReservePaisa - tx.amount_paisa);
+    } else if (tx.transaction_type === "LOAN_REPAYMENT") {
+      liquidReservePaisa += tx.amount_paisa;
     }
   }
 
+  // Exact basis-point percentage to 2 decimals
   const liquidityPct =
     depositsPaisa > 0
-      ? Number(((liquidReservePaisa / depositsPaisa) * 100).toFixed(2))
+      ? Number(((liquidReservePaisa * 100) / depositsPaisa).toFixed(2))
       : 0;
 
   return {
@@ -259,9 +367,6 @@ export function computeCoopLiveStats(
   };
 }
 
-/**
- * Calculates live member balances for /member and /manager overdraft checks.
- */
 export function computeMemberLiveBalances(
   memberId: string,
   baseSavingsPaisa: number,
@@ -269,10 +374,9 @@ export function computeMemberLiveBalances(
   txs: LiveTransaction[]
 ) {
   const seedIds = new Set(SEED_TRANSACTIONS.map((s) => s.id));
+  const target = memberId.trim().toUpperCase();
   const memberNewTxs = txs.filter(
-    (t) =>
-      !seedIds.has(t.id) &&
-      t.member_id.trim().toUpperCase() === memberId.trim().toUpperCase()
+    (t) => !seedIds.has(t.id) && t.member_id.trim().toUpperCase() === target
   );
 
   let savingsPaisa = baseSavingsPaisa;
@@ -285,11 +389,13 @@ export function computeMemberLiveBalances(
       savingsPaisa = Math.max(0, savingsPaisa - tx.amount_paisa);
     } else if (tx.transaction_type === "LOAN_DISBURSEMENT") {
       debtPaisa += tx.amount_paisa;
+    } else if (tx.transaction_type === "LOAN_REPAYMENT") {
+      debtPaisa = Math.max(0, debtPaisa - tx.amount_paisa);
     }
   }
 
   const memberHistory = txs.filter(
-    (t) => t.member_id.trim().toUpperCase() === memberId.trim().toUpperCase()
+    (t) => t.member_id.trim().toUpperCase() === target
   );
 
   return { savingsPaisa, debtPaisa, memberHistory };

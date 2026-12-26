@@ -27,8 +27,11 @@ import {
   FlaggedField,
   formatNPR,
   getAuth,
+  localizeDigits,
+  nprToPaisa,
 } from "@/lib/api";
 import {
+  BRAND_THEME,
   DEFAULT_COOP_SLUG,
   FINANCE_THEME,
   getVerifiedCoop,
@@ -74,14 +77,12 @@ export default function ManagerPage() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>("transactions");
 
-  // Live Ledger State (synced across tabs & /member)
   const [ledgerTxs, setLedgerTxs] = useState<LiveTransaction[]>([]);
   const [merkleRoot, setMerkleRoot] = useState(
     "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
   );
   const [anchorTime, setAnchorTime] = useState("Today, 09:00 NST");
 
-  // Transaction Form State (All Required Audit Columns)
   const [txType, setTxType] = useState<TxType>("DEPOSIT");
   const [memberId, setMemberId] = useState("M0014");
   const [channel, setChannel] = useState<PaymentChannel>("BANK_TRANSFER");
@@ -100,12 +101,10 @@ export default function ManagerPage() {
   const [blockMessage, setBlockMessage] = useState<string>("");
   const [txSuccess, setTxSuccess] = useState<string | null>(null);
 
-  // Bank CSV Reconciliation State
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [reconLoading, setReconLoading] = useState(false);
   const [reconResult, setReconResult] = useState<ReconResult | null>(null);
 
-  // Day-End Close & Export State
   const [closingDay, setClosingDay] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -142,18 +141,19 @@ export default function ManagerPage() {
 
   const primaryCapitalPaisa = coop.stats.primary_capital_paisa;
   const nplPct = coop.stats.npl_pct;
-  const singleObligorCapPaisa = Math.round(primaryCapitalPaisa * 0.15);
+  const singleObligorCapPaisa = Math.floor((primaryCapitalPaisa * 15) / 100);
 
-  const amountPaisa = Math.max(
-    0,
-    Math.round((parseFloat(amountNPR) || 0) * 100)
-  );
+  const amountPaisa = nprToPaisa(amountNPR);
 
   const isDuplicateRef = isDuplicateReference(referenceNo, ledgerTxs);
   const isOverdraft =
     txType === "WITHDRAWAL" &&
     memberLiveBalances !== null &&
     amountPaisa > memberLiveBalances.savingsPaisa;
+  const isOverRepayment =
+    txType === "LOAN_REPAYMENT" &&
+    memberLiveBalances !== null &&
+    amountPaisa > memberLiveBalances.debtPaisa;
   const isSelfGuarantor =
     guarantorRole !== "NONE" &&
     memberId.trim() !== "" &&
@@ -175,7 +175,7 @@ export default function ManagerPage() {
       setTxType("DEPOSIT");
       setMemberId("M0014");
       setChannel("BANK_TRANSFER");
-      setAmountNPR("25000");
+      setAmountNPR("25000.50");
       setReferenceNo(`NABIL-2026-${Math.floor(1000 + Math.random() * 9000)}`);
       setPurpose("Monthly Regular Savings");
       setGuarantorRole("NONE");
@@ -232,8 +232,8 @@ export default function ManagerPage() {
     if (amountPaisa <= 0) {
       flags.push({
         field: "amount_paisa",
-        actual: formatNPR(amountPaisa),
-        legal_limit: "> NPR 0.00",
+        actual: formatNPR(amountPaisa, lang),
+        legal_limit: `> ${formatNPR(0, lang)}`,
         law_citation: "Ledger Integrity Guard — Positive Amount Required",
         message: t(
           "कारोबार रकम शून्यभन्दा बढी हुनुपर्छ।",
@@ -249,7 +249,7 @@ export default function ManagerPage() {
         legal_limit: t("दर्ता भएको सक्रिय सदस्य नं.", "Registered Active Member ID"),
         law_citation: "KYC Member Registry Gate (HTTP 404 / 422)",
         message: t(
-          `"${normalizedMemberId}" यो सहकारीमा दर्ता भएको प्रमाणित सदस्य होइन। कृपया सही सदस्य नं. छान्नुहोस्।`,
+          `"${normalizedMemberId}" यो सहकारीमा दर्ता भएको प्रमाणित सदस्य होइन।`,
           `"${normalizedMemberId}" is not a verified registered member in this cooperative.`
         ),
       });
@@ -263,19 +263,42 @@ export default function ManagerPage() {
     ) {
       flags.push({
         field: "withdrawal_amount_paisa",
-        actual: formatNPR(amountPaisa),
-        legal_limit: `${formatNPR(memberLiveBalances.savingsPaisa)} (${t(
+        actual: formatNPR(amountPaisa, lang),
+        legal_limit: `${formatNPR(memberLiveBalances.savingsPaisa, lang)} (${t(
           "उपलब्ध बचत",
           "Available Savings"
         )})`,
         law_citation: "Member Overdraft Block — Insufficient Balance",
         message: t(
           `${matchedMember.name_ne} को खातामा पर्याप्त बचत छैन। अधिकतम ${formatNPR(
-            memberLiveBalances.savingsPaisa
+            memberLiveBalances.savingsPaisa,
+            lang
           )} मात्र झिक्न मिल्छ।`,
           `${matchedMember.name_en} has insufficient savings. Maximum withdrawable is ${formatNPR(
-            memberLiveBalances.savingsPaisa
+            memberLiveBalances.savingsPaisa,
+            lang
           )}.`
+        ),
+      });
+    }
+
+    if (
+      txType === "LOAN_REPAYMENT" &&
+      matchedMember &&
+      memberLiveBalances &&
+      amountPaisa > memberLiveBalances.debtPaisa
+    ) {
+      flags.push({
+        field: "loan_repayment_paisa",
+        actual: formatNPR(amountPaisa, lang),
+        legal_limit: `${formatNPR(memberLiveBalances.debtPaisa, lang)} (${t(
+          "बाँकी ऋण",
+          "Active Debt"
+        )})`,
+        law_citation: "Loan Ledger Guard — Repayment Exceeds Balance",
+        message: t(
+          "किस्ता भुक्तानी बाँकी ऋण रकमभन्दा बढी हुन मिल्दैन।",
+          "Repayment amount cannot exceed member's active loan balance."
         ),
       });
     }
@@ -287,8 +310,8 @@ export default function ManagerPage() {
         legal_limit: t("अद्वितीय (नदोहोरिएको) भौचर नं.", "Unique Reference Number"),
         law_citation: "Double-Entry Idempotency Guard (HTTP 409 Conflict)",
         message: t(
-          "यो भौचर / बैंक रिफरेन्स नम्बर पहिले नै लेजरमा दर्ता भइसकेको छ। एउटै भौचर दुई पटक प्रविष्ट गर्न पाइँदैन।",
-          "This voucher / bank reference number already exists in the ledger and cannot be posted twice."
+          "यो भौचर / बैंक रिफरेन्स नम्बर पहिले नै लेजरमा दर्ता भइसकेको छ।",
+          "This voucher / bank reference number already exists in the ledger."
         ),
       });
     }
@@ -330,8 +353,8 @@ export default function ManagerPage() {
     if (channel === "CASH" && amountPaisa > cashLimitPaisa) {
       flags.push({
         field: "cash_amount_paisa",
-        actual: formatNPR(amountPaisa),
-        legal_limit: formatNPR(cashLimitPaisa),
+        actual: formatNPR(amountPaisa, lang),
+        legal_limit: formatNPR(cashLimitPaisa, lang),
         law_citation: "NRB AML/CFT Cash Threshold Directive",
         message: t(
           "रु. ५,००,००० भन्दा माथिको कारोबार नगदमा गर्न पाइँदैन — बैंक वा ConnectIPS प्रयोग गर्नुहोस्।",
@@ -365,8 +388,11 @@ export default function ManagerPage() {
     ) {
       flags.push({
         field: "loan_single_obligor_paisa",
-        actual: formatNPR(amountPaisa),
-        legal_limit: `${formatNPR(singleObligorCapPaisa)} (15% Primary Capital)`,
+        actual: formatNPR(amountPaisa, lang),
+        legal_limit: `${formatNPR(singleObligorCapPaisa, lang)} (${localizeDigits(
+          15,
+          lang
+        )}% Primary Capital)`,
         law_citation: "Cooperatives Act, 2017 — Sec. 125(1)(d)",
         message: t(
           "एउटै सदस्यलाई प्राथमिक पूँजीको १५% भन्दा बढी कर्जा दिन पाइँदैन।",
@@ -378,8 +404,8 @@ export default function ManagerPage() {
     if (txType === "LOAN_DISBURSEMENT" && spreadNum > 6.0) {
       flags.push({
         field: "interest_rate_spread_pct",
-        actual: `${spreadNum.toFixed(1)}%`,
-        legal_limit: "Max 6.0%",
+        actual: `${localizeDigits(spreadNum.toFixed(1), lang)}%`,
+        legal_limit: `Max ${localizeDigits("6.0", lang)}%`,
         law_citation: "Cooperatives Act, 2017 — Sec. 50(4)",
         message: t(
           "बचत र कर्जा ब्याजदरको अन्तर ६% भन्दा बढी हुन पाइँदैन।",
@@ -394,12 +420,12 @@ export default function ManagerPage() {
           ? Math.max(1, liveStats.depositsPaisa - amountPaisa)
           : liveStats.depositsPaisa;
       const nextReserve = liveStats.liquidReservePaisa - amountPaisa;
-      const nextLiqPct = (nextReserve / nextDeposits) * 100;
+      const nextLiqPct = (nextReserve * 100) / nextDeposits;
       if (nextLiqPct < 15.0) {
         flags.push({
           field: "post_tx_liquidity_pct",
-          actual: `${nextLiqPct.toFixed(2)}%`,
-          legal_limit: "Min 15.0%",
+          actual: `${localizeDigits(nextLiqPct.toFixed(2), lang)}%`,
+          legal_limit: `Min ${localizeDigits("15.0", lang)}%`,
           law_citation: "Cooperatives Act, 2017 — Sec. 73 Liquidity Floor",
           message: t(
             "यो भुक्तानीले सहकारीको तरलता अनुपात १५% भन्दा तल झार्नेछ।",
@@ -426,7 +452,7 @@ export default function ManagerPage() {
       setFlaggedFields(combined);
       setBlockMessage(
         t(
-          `${combined.length} वटा गम्भीर त्रुटि / नियम उल्लंघन फेला पर्यो — कारोबार रोकियो।`,
+          `${localizeDigits(combined.length, lang)} वटा गम्भीर त्रुटि / नियम उल्लंघन फेला पर्यो — कारोबार रोकियो।`,
           `${combined.length} account/statutory violation(s) caught — transaction blocked before ledger commit.`
         )
       );
@@ -487,7 +513,7 @@ export default function ManagerPage() {
         setFlaggedFields(localFlags);
         setBlockMessage(
           t(
-            `${localFlags.length} वटा कानुनी उल्लंघन फेला पर्यो — कारोबार रोकियो।`,
+            `${localizeDigits(localFlags.length, lang)} वटा कानुनी उल्लंघन फेला पर्यो — कारोबार रोकियो।`,
             `${localFlags.length} statutory violation(s) caught by EMMA Law Gate.`
           )
         );
@@ -542,8 +568,8 @@ export default function ManagerPage() {
 
     setTxSuccess(
       t(
-        `✓ ${newTx.id} (${formatNPR(amountPaisa)}) लाइभ लेजरमा दर्ता भयो — KPI र सदस्य ड्यासबोर्ड तुरुन्त अद्यावधिक भयो!`,
-        `✓ Committed ${newTx.id} (${formatNPR(amountPaisa)}) — KPIs & member dashboard updated live!`
+        `✓ ${localizeDigits(newTx.id, lang)} (${formatNPR(amountPaisa, lang)}) लाइभ लेजरमा दर्ता भयो — KPI र सदस्य ड्यासबोर्ड तुरुन्त अद्यावधिक भयो!`,
+        `✓ Committed ${newTx.id} (${formatNPR(amountPaisa, lang)}) — KPIs & member dashboard updated live!`
       )
     );
     setSubmittingTx(false);
@@ -677,8 +703,8 @@ export default function ManagerPage() {
       "SAHAKARISHIELD — NCRA COMPLIANCE & AUDIT WHITEPAPER SNAPSHOT",
       `Cooperative: ${coop.name_en} (${coop.name_ne})`,
       `Registration: ${coop.reg_no}`,
-      `Total Deposits: ${formatNPR(liveStats.depositsPaisa)}`,
-      `Primary Capital: ${formatNPR(primaryCapitalPaisa)}`,
+      `Total Deposits: ${formatNPR(liveStats.depositsPaisa, "en")}`,
+      `Primary Capital: ${formatNPR(primaryCapitalPaisa, "en")}`,
       `Liquidity Ratio: ${liveStats.liquidityPct}% | NPL Ratio: ${nplPct}%`,
       `Latest Sealed Merkle Root: ${merkleRoot}`,
       `Total Ledger Entries Recorded: ${ledgerTxs.length}`,
@@ -702,19 +728,21 @@ export default function ManagerPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F5F0] px-4 py-6 sm:px-6">
+    <div className={`min-h-screen px-4 py-6 sm:px-6 ${BRAND_THEME.pageBg}`}>
       <div className="mx-auto max-w-6xl space-y-6">
-        {/* TOP HEADER & ACTION BAR */}
-        <section className="flex flex-col justify-between gap-4 rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs md:flex-row md:items-center">
+        {/* TOP NAVY & GOLD HEADER BANNER */}
+        <section
+          className={`flex flex-col justify-between gap-4 rounded-3xl border-2 border-[#C09840] p-6 text-white shadow-md md:flex-row md:items-center ${BRAND_THEME.heroGradient}`}
+        >
           <div>
-            <p className="text-xs font-extrabold tracking-wide text-[#14532D] uppercase">
+            <p className="text-xs font-extrabold tracking-wide text-[#E5D3A3] uppercase">
               {lang === "ne" ? coop.name_ne : coop.name_en} •{" "}
               {session?.role || "MANAGER"}
             </p>
-            <h1 className="mt-1 text-2xl font-extrabold text-[#111111]">
+            <h1 className="mt-1 text-2xl font-extrabold text-white">
               {t("प्रबन्धक अनुपालन पोर्टल", "Manager Compliance Portal")}
             </h1>
-            <p className="mt-0.5 text-sm font-semibold text-neutral-700">
+            <p className="mt-0.5 text-sm font-semibold text-[#E5D3A3]">
               {t(
                 "EMMA कानुनी गेट, सदस्य KYC जाँच, बैंक CSV मिलान र NCRA प्रतिवेदन",
                 "EMMA Law Gate, Member KYC & Overdraft Guards, Bank CSV Recon & NCRA Exports"
@@ -727,7 +755,7 @@ export default function ManagerPage() {
               type="button"
               onClick={handleDayEndClose}
               disabled={closingDay}
-              className={`flex items-center gap-2 rounded-xl border-2 border-[#111111] px-4 py-3 text-sm font-extrabold text-white transition disabled:opacity-50 ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
+              className="flex items-center gap-2 rounded-xl border-2 border-[#C09840] bg-[#C09840] px-4 py-3 text-sm font-extrabold text-[#0C2641] transition hover:bg-[#D4AE56] disabled:opacity-50"
             >
               <Lock className="h-4 w-4" />
               {closingDay
@@ -739,9 +767,9 @@ export default function ManagerPage() {
               type="button"
               onClick={handleDownloadWhitepaper}
               disabled={exportingPdf}
-              className="flex items-center gap-2 rounded-xl border-2 border-neutral-500 bg-white px-4 py-3 text-sm font-extrabold text-[#111111] transition hover:border-[#111111] hover:bg-neutral-100 disabled:opacity-50"
+              className="flex items-center gap-2 rounded-xl border-2 border-[#C09840] bg-[#0C2641]/70 px-4 py-3 text-sm font-extrabold text-white transition hover:bg-[#1F3D61] disabled:opacity-50"
             >
-              <FileDown className="h-4 w-4 text-[#14532D]" />
+              <FileDown className="h-4 w-4 text-[#C09840]" />
               {exportingPdf
                 ? t("तयार हुँदैछ...", "Exporting...")
                 : t("NCRA प्रतिवेदन PDF", "Download NCRA PDF")}
@@ -759,33 +787,34 @@ export default function ManagerPage() {
           </div>
         )}
 
-        {/* 5 LIVE-RECALCULATING HIGH-CONTRAST KPI CARDS */}
+        {/* 5 LIVE-RECALCULATING KPI CARDS */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div
             className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`}
           >
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
               <span>{t("कुल बचत (लाइभ)", "Total Deposits (Live)")}</span>
               <Landmark className="h-4 w-4 text-[#14532D]" />
             </div>
             <p className="mt-2 whitespace-nowrap text-base font-extrabold text-[#14532D] xl:text-lg">
-              + {formatNPR(liveStats.depositsPaisa)}
+              + {formatNPR(liveStats.depositsPaisa, lang)}
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-800">
               ✓ {t("१५× पूँजी सीमा भित्र", "Within 15× capital limit")}
             </p>
           </div>
 
-          <div className="rounded-2xl border-2 border-neutral-300 bg-white p-4">
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+          <div className="rounded-2xl border-2 border-[#1F3D61]/30 bg-white p-4">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
               <span>{t("प्राथमिक पूँजी", "Primary Capital")}</span>
-              <TrendingUp className="h-4 w-4 text-[#111111]" />
+              <TrendingUp className="h-4 w-4 text-[#C09840]" />
             </div>
-            <p className="mt-2 whitespace-nowrap text-base font-extrabold text-[#111111] xl:text-lg">
-              {formatNPR(primaryCapitalPaisa)}
+            <p className="mt-2 whitespace-nowrap text-base font-extrabold text-[#0C2641] xl:text-lg">
+              {formatNPR(primaryCapitalPaisa, lang)}
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-700">
-              {t("१५% कर्जा सीमा:", "15% Cap:")} {formatNPR(singleObligorCapPaisa)}
+              {t("१५% कर्जा सीमा:", "15% Cap:")}{" "}
+              {formatNPR(singleObligorCapPaisa, lang)}
             </p>
           </div>
 
@@ -796,7 +825,7 @@ export default function ManagerPage() {
                 : `${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
               <span>{t("तरलता अनुपात (लाइभ)", "Liquidity Ratio (Live)")}</span>
               <Percent
                 className={`h-4 w-4 ${
@@ -813,42 +842,43 @@ export default function ManagerPage() {
                   : "text-[#991B1B]"
               }`}
             >
-              {liveStats.liquidityPct >= 15 ? "✓" : "⚠"} {liveStats.liquidityPct}%
+              {liveStats.liquidityPct >= 15 ? "✓" : "⚠"}{" "}
+              {localizeDigits(liveStats.liquidityPct, lang)}%
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-800">
               {t("न्यूनतम ≥ १५% सुरक्षित", "Statutory floor ≥ 15%")}
             </p>
           </div>
 
-          <div className="rounded-2xl border-2 border-neutral-300 bg-white p-4">
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+          <div className="rounded-2xl border-2 border-[#1F3D61]/30 bg-white p-4">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
               <span>{t("निष्क्रिय कर्जा (NPL)", "NPL Ratio")}</span>
-              <Activity className="h-4 w-4 text-[#111111]" />
+              <Activity className="h-4 w-4 text-[#1F3D61]" />
             </div>
             <p className="mt-2 text-xl font-extrabold text-[#14532D]">
-              ✓ {nplPct}%
+              ✓ {localizeDigits(nplPct, lang)}%
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-700">
-              {t("लक्ष्य", "Target")} {"< 5.0%"} NCRA
+              {t("लक्ष्य", "Target")} {"<"} {localizeDigits("5.0", lang)}% NCRA
             </p>
           </div>
 
-          <div className="rounded-2xl border-2 border-[#111111] bg-white p-4">
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+          <div className="rounded-2xl border-2 border-[#C09840] bg-gradient-to-br from-[#FDF8EC] to-white p-4">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
               <span>{t("मर्कल रुट सिल", "Last Merkle Root")}</span>
-              <ShieldCheck className="h-4 w-4 text-[#14532D]" />
+              <ShieldCheck className="h-4 w-4 text-[#C09840]" />
             </div>
-            <p className="mt-2 font-mono text-xs font-extrabold text-[#111111]">
+            <p className="mt-2 font-mono text-xs font-extrabold text-[#0C2641]">
               {merkleRoot.slice(0, 14)}...
             </p>
             <p className="mt-1 text-xs font-bold text-[#14532D]">
-              ✓ {anchorTime}
+              ✓ {localizeDigits(anchorTime, lang)}
             </p>
           </div>
         </section>
 
         {/* NAVIGATION TABS */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-neutral-300 pb-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#1F3D61]/25 pb-2">
           <div className="flex flex-wrap gap-2">
             {[
               {
@@ -876,11 +906,15 @@ export default function ManagerPage() {
                   onClick={() => setActiveTab(tab.key as TabKey)}
                   className={`flex items-center gap-2 rounded-xl border-2 px-4 py-2.5 text-sm font-extrabold transition ${
                     isActive
-                      ? `${coop.theme.primaryBg} border-[#111111] text-white`
-                      : "border-neutral-300 bg-white text-[#111111] hover:border-[#111111]"
+                      ? "border-[#C09840] bg-gradient-to-r from-[#0C2641] to-[#1F3D61] text-white"
+                      : "border-[#1F3D61]/30 bg-white text-[#0C2641] hover:border-[#C09840]"
                   }`}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon
+                    className={`h-4 w-4 ${
+                      isActive ? "text-[#C09840]" : "text-[#1F3D61]"
+                    }`}
+                  />
                   {tab.label}
                 </button>
               );
@@ -890,7 +924,7 @@ export default function ManagerPage() {
           <button
             type="button"
             onClick={handleResetDemo}
-            className="flex items-center gap-1.5 rounded-xl border-2 border-neutral-400 bg-white px-3 py-2 text-xs font-extrabold text-[#111111] hover:border-[#111111]"
+            className="flex items-center gap-1.5 rounded-xl border-2 border-[#1F3D61]/40 bg-white px-3 py-2 text-xs font-extrabold text-[#0C2641] hover:border-[#C09840]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             {t("डेमो डाटा रिसेट", "Reset Demo Ledger")}
@@ -919,10 +953,10 @@ export default function ManagerPage() {
             <div className="grid gap-6 lg:grid-cols-12">
               <form
                 onSubmit={handleTransactionSubmit}
-                className="space-y-5 rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs lg:col-span-7"
+                className="space-y-5 rounded-3xl border-2 border-[#1F3D61]/30 bg-white p-6 shadow-xs lg:col-span-7"
               >
                 <div className="space-y-3 border-b-2 border-neutral-200 pb-4">
-                  <h2 className="text-lg font-extrabold text-[#111111]">
+                  <h2 className="text-lg font-extrabold text-[#0C2641]">
                     {t(
                       "बचत / कर्जा कारोबार प्रविष्टि",
                       "Record Deposit / Loan Entry"
@@ -980,19 +1014,22 @@ export default function ManagerPage() {
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                    <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                       {t("कारोबारको प्रकार *", "Transaction Type *")}
                     </label>
                     <select
                       value={txType}
                       onChange={(e) => setTxType(e.target.value as TxType)}
-                      className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                      className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3.5 py-2.5 text-sm font-bold text-[#0C2641]"
                     >
                       <option value="DEPOSIT">
                         {t("+ सदस्य बचत जम्मा", "+ Member Deposit")}
                       </option>
                       <option value="LOAN_DISBURSEMENT">
                         {t("- कर्जा प्रवाह (Loan)", "- Loan Disbursement")}
+                      </option>
+                      <option value="LOAN_REPAYMENT">
+                        {t("+ कर्जा किस्ता भुक्तानी", "+ Loan Repayment")}
                       </option>
                       <option value="WITHDRAWAL">
                         {t("- बचत भुक्तानी (Withdrawal)", "- Savings Withdrawal")}
@@ -1001,7 +1038,7 @@ export default function ManagerPage() {
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                    <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                       {t("भुक्तानी माध्यम *", "Payment Channel *")}
                     </label>
                     <select
@@ -1009,7 +1046,7 @@ export default function ManagerPage() {
                       onChange={(e) =>
                         setChannel(e.target.value as PaymentChannel)
                       }
-                      className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                      className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3.5 py-2.5 text-sm font-bold text-[#0C2641]"
                     >
                       <option value="CASH">
                         {t(
@@ -1025,7 +1062,7 @@ export default function ManagerPage() {
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                    <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                       {t("सदस्य नं. *", "Member ID *")}
                     </label>
                     <input
@@ -1035,7 +1072,7 @@ export default function ManagerPage() {
                       value={memberId}
                       onChange={(e) => setMemberId(e.target.value.toUpperCase())}
                       placeholder="M0014"
-                      className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-extrabold text-[#111111] ${
+                      className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-extrabold text-[#0C2641] ${
                         matchedMember
                           ? "border-[#15803D]"
                           : "border-[#B91C1C]"
@@ -1044,7 +1081,7 @@ export default function ManagerPage() {
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                    <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                       {t(
                         "प्रमाणित सदस्यको नाम (स्वतः भरिने)",
                         "Verified Member Name (Auto-Locked)"
@@ -1079,18 +1116,19 @@ export default function ManagerPage() {
 
                   <div className="sm:col-span-2">
                     {matchedMember && memberLiveBalances ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-neutral-300 bg-[#FAFAF8] px-4 py-2.5 text-xs font-extrabold">
-                        <span className="text-[#111111]">
-                          ✓ {matchedMember.member_id} • {matchedMember.phone}
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#1F3D61]/25 bg-[#F8FAFC] px-4 py-2.5 text-xs font-extrabold">
+                        <span className="text-[#0C2641]">
+                          ✓ {localizeDigits(matchedMember.member_id, lang)} •{" "}
+                          {localizeDigits(matchedMember.phone, lang)}
                         </span>
                         <div className="flex flex-wrap gap-3">
                           <span className="text-[#14532D]">
                             {t("उपलब्ध बचत:", "Available Savings:")} +{" "}
-                            {formatNPR(memberLiveBalances.savingsPaisa)}
+                            {formatNPR(memberLiveBalances.savingsPaisa, lang)}
                           </span>
                           <span className="text-[#991B1B]">
                             {t("सक्रिय ऋण:", "Active Debt:")} -{" "}
-                            {formatNPR(memberLiveBalances.debtPaisa)}
+                            {formatNPR(memberLiveBalances.debtPaisa, lang)}
                           </span>
                         </div>
                       </div>
@@ -1098,26 +1136,28 @@ export default function ManagerPage() {
                       <div className="rounded-xl border-2 border-[#B91C1C] bg-[#FEF2F2] px-4 py-2.5 text-xs font-extrabold text-[#991B1B]">
                         ⚠{" "}
                         {t(
-                          "मान्य सदस्य नं. प्रयोग गर्नुहोस्: M0014, M0021, M0031, M0037, M0042, M0088",
-                          "Unknown Member ID. Valid demo IDs: M0014, M0021, M0031, M0037, M0042, M0088"
+                          "मान्य सदस्य नं. प्रयोग गर्नुहोस्: M0014, M0021, M0031, M0037, M0042, M0088 (वा नयाँ दर्ता ID)",
+                          "Unknown Member ID. Use M0014, M0021, M0031, M0037, M0042, M0088 or any signed-up ID."
                         )}
                       </div>
                     )}
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                    <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                       {t("रकम (रुपैयाँ NPR) *", "Amount (NPR) *")}
                     </label>
                     <input
                       type="number"
-                      min="1"
+                      min="0.01"
                       step="0.01"
                       required
                       value={amountNPR}
                       onChange={(e) => setAmountNPR(e.target.value)}
-                      className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 text-base font-extrabold text-[#111111] ${
-                        isOverdraft ? "border-[#B91C1C]" : "border-neutral-500"
+                      className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 text-base font-extrabold text-[#0C2641] ${
+                        isOverdraft || isOverRepayment
+                          ? "border-[#B91C1C]"
+                          : "border-[#1F3D61]/50"
                       }`}
                     />
                     {isOverdraft && memberLiveBalances ? (
@@ -1125,23 +1165,40 @@ export default function ManagerPage() {
                         ⚠{" "}
                         {t(
                           `पर्याप्त बचत छैन! उपलब्ध: ${formatNPR(
-                            memberLiveBalances.savingsPaisa
+                            memberLiveBalances.savingsPaisa,
+                            lang
                           )}`,
                           `Exceeds balance! Available: ${formatNPR(
-                            memberLiveBalances.savingsPaisa
+                            memberLiveBalances.savingsPaisa,
+                            lang
+                          )}`
+                        )}
+                      </p>
+                    ) : isOverRepayment && memberLiveBalances ? (
+                      <p className="mt-1 text-xs font-extrabold text-[#991B1B]">
+                        ⚠{" "}
+                        {t(
+                          `बाँकी ऋणभन्दा बढी! बाँकी ऋण: ${formatNPR(
+                            memberLiveBalances.debtPaisa,
+                            lang
+                          )}`,
+                          `Exceeds active debt! Remaining: ${formatNPR(
+                            memberLiveBalances.debtPaisa,
+                            lang
                           )}`
                         )}
                       </p>
                     ) : (
                       <p className="mt-1 text-xs font-bold text-[#14532D]">
-                        {formatNPR(amountPaisa)} ({amountPaisa.toLocaleString()}{" "}
-                        paisa)
+                        {formatNPR(amountPaisa, lang)} (
+                        {localizeDigits(amountPaisa.toLocaleString(), lang)}{" "}
+                        {t("पैसा", "paisa")})
                       </p>
                     )}
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                    <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                       {t(
                         "भौचर / बैंक रिफरेन्स नं. *",
                         "Voucher / Bank Ref No. *"
@@ -1153,10 +1210,10 @@ export default function ManagerPage() {
                       value={referenceNo}
                       onChange={(e) => setReferenceNo(e.target.value)}
                       placeholder="NABIL-2026-9012"
-                      className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-bold text-[#111111] ${
+                      className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-bold text-[#0C2641] ${
                         isDuplicateRef
                           ? "border-[#B91C1C]"
-                          : "border-neutral-500"
+                          : "border-[#1F3D61]/50"
                       }`}
                     />
                     {isDuplicateRef && (
@@ -1171,7 +1228,7 @@ export default function ManagerPage() {
                   </div>
 
                   <div className="sm:col-span-2">
-                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                    <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                       {t("प्रयोजन / कैफियत *", "Purpose / Remarks *")}
                     </label>
                     <input
@@ -1179,16 +1236,12 @@ export default function ManagerPage() {
                       required
                       value={purpose}
                       onChange={(e) => setPurpose(e.target.value)}
-                      placeholder={t(
-                        "जस्तै: मासिक बचत / कृषि कर्जा",
-                        "e.g. Monthly Savings / Agriculture Working Capital"
-                      )}
-                      className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                      className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3.5 py-2.5 text-sm font-bold text-[#0C2641]"
                     />
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                    <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                       {t("जमानतकर्ताको भूमिका", "Guarantor Role")}
                     </label>
                     <select
@@ -1196,7 +1249,7 @@ export default function ManagerPage() {
                       onChange={(e) =>
                         setGuarantorRole(e.target.value as GuarantorRole)
                       }
-                      className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                      className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3.5 py-2.5 text-sm font-bold text-[#0C2641]"
                     >
                       <option value="NONE">
                         {t("आवश्यक छैन", "None / Not Applicable")}
@@ -1215,7 +1268,7 @@ export default function ManagerPage() {
 
                   {guarantorRole !== "NONE" && (
                     <div>
-                      <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                      <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                         {t("जमानतकर्ता सदस्य नं. *", "Guarantor Member ID *")}
                       </label>
                       <input
@@ -1227,7 +1280,7 @@ export default function ManagerPage() {
                           setGuarantorMemberId(e.target.value.toUpperCase())
                         }
                         placeholder="M0021"
-                        className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-bold text-[#111111] ${
+                        className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-bold text-[#0C2641] ${
                           isSelfGuarantor ||
                           !matchedGuarantor ||
                           matchedGuarantor.role === "BOARD_DIRECTOR"
@@ -1272,9 +1325,9 @@ export default function ManagerPage() {
                 </div>
 
                 {txType === "LOAN_DISBURSEMENT" && (
-                  <div className="grid gap-4 rounded-2xl border-2 border-neutral-300 bg-[#FAFAF8] p-4 sm:grid-cols-3">
+                  <div className="grid gap-4 rounded-2xl border-2 border-[#C09840] bg-[#FDF8EC] p-4 sm:grid-cols-3">
                     <div>
-                      <label className="mb-1.5 block text-xs font-extrabold text-[#111111]">
+                      <label className="mb-1.5 block text-xs font-extrabold text-[#0C2641]">
                         {t(
                           "ब्याजदर अन्तर % (अधिकतम ६%)",
                           "Interest Spread % (Max 6%)"
@@ -1286,12 +1339,12 @@ export default function ManagerPage() {
                         required
                         value={interestSpread}
                         onChange={(e) => setInterestSpread(e.target.value)}
-                        className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3 py-2 text-sm font-extrabold text-[#111111]"
+                        className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3 py-2 text-sm font-extrabold text-[#0C2641]"
                       />
                     </div>
 
                     <div>
-                      <label className="mb-1.5 block text-xs font-extrabold text-[#111111]">
+                      <label className="mb-1.5 block text-xs font-extrabold text-[#0C2641]">
                         {t("कर्जा अवधि (महिना) *", "Loan Tenure (Months) *")}
                       </label>
                       <input
@@ -1301,12 +1354,12 @@ export default function ManagerPage() {
                         required
                         value={tenureMonths}
                         onChange={(e) => setTenureMonths(e.target.value)}
-                        className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3 py-2 text-sm font-extrabold text-[#111111]"
+                        className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3 py-2 text-sm font-extrabold text-[#0C2641]"
                       />
                     </div>
 
                     <div>
-                      <label className="mb-1.5 block text-xs font-extrabold text-[#111111]">
+                      <label className="mb-1.5 block text-xs font-extrabold text-[#0C2641]">
                         {t("धितोको प्रकार *", "Collateral Type *")}
                       </label>
                       <select
@@ -1314,7 +1367,7 @@ export default function ManagerPage() {
                         onChange={(e) =>
                           setCollateralType(e.target.value as CollateralType)
                         }
-                        className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3 py-2 text-sm font-bold text-[#111111]"
+                        className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3 py-2 text-sm font-bold text-[#0C2641]"
                       >
                         <option value="PEER_GUARANTEE">
                           {t("समूह जमानत", "Peer Guarantee")}
@@ -1336,7 +1389,7 @@ export default function ManagerPage() {
                 <button
                   type="submit"
                   disabled={submittingTx}
-                  className={`w-full rounded-xl border-2 border-[#111111] py-3.5 text-base font-extrabold text-white transition disabled:opacity-50 ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
+                  className={`w-full rounded-xl border-2 border-[#C09840] py-3.5 text-base font-extrabold text-white transition disabled:opacity-50 ${BRAND_THEME.buttonGradient}`}
                 >
                   {submittingTx
                     ? t(
@@ -1350,33 +1403,37 @@ export default function ManagerPage() {
                 </button>
               </form>
 
-              <div className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs lg:col-span-5">
+              {/* LIVE HASH-CHAINED LEDGER FEED */}
+              <div className="rounded-3xl border-2 border-[#1F3D61]/30 bg-white p-6 shadow-xs lg:col-span-5">
                 <div className="mb-4 flex items-center justify-between">
-                  <h2 className="text-lg font-extrabold text-[#111111]">
+                  <h2 className="text-lg font-extrabold text-[#0C2641]">
                     {t(
                       "लाइभ प्रमाणित लेजर प्रविष्टिहरू",
                       "Live Hash-Chained Entries"
                     )}
                   </h2>
-                  <span className="rounded-full border border-[#15803D] bg-[#ECFDF5] px-2.5 py-0.5 text-xs font-extrabold text-[#14532D]">
-                    {ledgerTxs.length} {t("रेकर्ड", "Rows")}
+                  <span className="rounded-full border border-[#C09840] bg-[#FDF8EC] px-2.5 py-0.5 text-xs font-extrabold text-[#0C2641]">
+                    {localizeDigits(ledgerTxs.length, lang)}{" "}
+                    {t("रेकर्ड", "Rows")}
                   </span>
                 </div>
 
                 <div className="max-h-[600px] space-y-3 overflow-y-auto pr-1">
                   {ledgerTxs.map((tx) => {
-                    const isInflow = tx.transaction_type === "DEPOSIT";
+                    const isInflow =
+                      tx.transaction_type === "DEPOSIT" ||
+                      tx.transaction_type === "LOAN_REPAYMENT";
                     return (
                       <div
                         key={tx.id}
-                        className="rounded-2xl border-2 border-neutral-200 bg-[#FAFAF8] px-4 py-3"
+                        className="rounded-2xl border-2 border-[#1F3D61]/20 bg-[#F8FAFC] px-4 py-3"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <p className="text-sm font-extrabold text-[#111111]">
+                            <p className="text-sm font-extrabold text-[#0C2641]">
                               {tx.member_name}{" "}
                               <span className="font-mono text-xs text-neutral-700">
-                                ({tx.member_id})
+                                ({localizeDigits(tx.member_id, lang)})
                               </span>
                             </p>
                             <p className="mt-0.5 text-xs font-bold text-neutral-800">
@@ -1395,7 +1452,8 @@ export default function ManagerPage() {
                               ) : (
                                 <ArrowDownRight className="h-4 w-4" />
                               )}
-                              {isInflow ? "+" : "-"} {formatNPR(tx.amount_paisa)}
+                              {isInflow ? "+" : "-"}{" "}
+                              {formatNPR(tx.amount_paisa, lang)}
                             </p>
                             <span className="mt-1 inline-block rounded-full border border-[#15803D] bg-[#ECFDF5] px-2 py-0.5 text-[10px] font-extrabold text-[#14532D]">
                               ✓ {tx.status}
@@ -1404,11 +1462,15 @@ export default function ManagerPage() {
                         </div>
 
                         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 border-t border-neutral-200 pt-2 font-mono text-[11px] font-semibold text-neutral-700">
-                          <span>{tx.id}</span>
-                          <span>Ref: {tx.reference_no}</span>
+                          <span>{localizeDigits(tx.id, lang)}</span>
+                          <span>Ref: {localizeDigits(tx.reference_no, lang)}</span>
                           <span>{tx.payment_channel}</span>
-                          {tx.tenure_months && <span>{tx.tenure_months}m</span>}
-                          <span>{tx.timestamp}</span>
+                          {tx.tenure_months && (
+                            <span>
+                              {localizeDigits(tx.tenure_months, lang)}m
+                            </span>
+                          )}
+                          <span>{localizeDigits(tx.timestamp, lang)}</span>
                         </div>
                       </div>
                     );
@@ -1422,8 +1484,8 @@ export default function ManagerPage() {
         {/* TAB 2: BANK CSV RECONCILIATION */}
         {activeTab === "recon" && (
           <div className="space-y-6">
-            <div className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs">
-              <h2 className="text-lg font-extrabold text-[#111111]">
+            <div className="rounded-3xl border-2 border-[#1F3D61]/30 bg-white p-6 shadow-xs">
+              <h2 className="text-lg font-extrabold text-[#0C2641]">
                 {t(
                   "साझेदार बैंक स्टेटमेन्ट (CSV) अपलोड र मिलान",
                   "Upload Partner Bank Statement (CSV)"
@@ -1441,16 +1503,16 @@ export default function ManagerPage() {
                   type="file"
                   accept=".csv"
                   onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
-                  className="rounded-xl border-2 border-neutral-400 bg-[#FAFAF8] px-3 py-2 text-sm font-bold text-[#111111] file:mr-3 file:rounded-lg file:border-0 file:bg-[#111111] file:px-3 file:py-1.5 file:text-xs file:font-extrabold file:text-white"
+                  className="rounded-xl border-2 border-[#1F3D61]/40 bg-[#F8FAFC] px-3 py-2 text-sm font-bold text-[#0C2641] file:mr-3 file:rounded-lg file:border-0 file:bg-[#0C2641] file:px-3 file:py-1.5 file:text-xs file:font-extrabold file:text-white"
                 />
 
                 <button
                   type="button"
                   disabled={reconLoading}
                   onClick={() => handleBankCsvUpload(false)}
-                  className="flex items-center gap-2 rounded-xl bg-[#111111] px-5 py-2.5 text-sm font-extrabold text-white hover:bg-neutral-800 disabled:opacity-50"
+                  className={`flex items-center gap-2 rounded-xl border-2 border-[#C09840] px-5 py-2.5 text-sm font-extrabold text-white disabled:opacity-50 ${BRAND_THEME.buttonGradient}`}
                 >
-                  <Upload className="h-4 w-4" />
+                  <Upload className="h-4 w-4 text-[#C09840]" />
                   {reconLoading
                     ? t("मिलान हुँदैछ...", "Reconciling...")
                     : t("अपलोड र मिलान गर्नुहोस्", "Upload & Reconcile")}
@@ -1460,9 +1522,9 @@ export default function ManagerPage() {
                   type="button"
                   disabled={reconLoading}
                   onClick={() => handleBankCsvUpload(true)}
-                  className="flex items-center gap-2 rounded-xl border-2 border-[#14532D] bg-[#ECFDF5] px-4 py-2.5 text-sm font-extrabold text-[#14532D] hover:bg-emerald-100"
+                  className="flex items-center gap-2 rounded-xl border-2 border-[#C09840] bg-[#FDF8EC] px-4 py-2.5 text-sm font-extrabold text-[#0C2641] hover:bg-[#F5E6C4]"
                 >
-                  <Sparkles className="h-4 w-4" />
+                  <Sparkles className="h-4 w-4 text-[#C09840]" />
                   {t(
                     "नमुना नबिल बैंक CSV चलाउनुहोस्",
                     "Run Sample Nabil Bank CSV"
@@ -1477,33 +1539,33 @@ export default function ManagerPage() {
                   <div
                     className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`}
                   >
-                    <p className="text-xs font-extrabold text-[#111111] uppercase">
+                    <p className="text-xs font-extrabold text-[#0C2641] uppercase">
                       ✓ {t("मिलेका बैंक प्रविष्टिहरू", "Matched Bank Entries")}
                     </p>
                     <p className="mt-1 text-3xl font-extrabold text-[#14532D]">
-                      {reconResult.matched_count}
+                      {localizeDigits(reconResult.matched_count, lang)}
                     </p>
                   </div>
 
                   <div
                     className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`}
                   >
-                    <p className="text-xs font-extrabold text-[#111111] uppercase">
+                    <p className="text-xs font-extrabold text-[#0C2641] uppercase">
                       ⚠ {t("अभिलेख बाहिरको चुहावट", "Off-Ledger Cash Leaks")}
                     </p>
                     <p className="mt-1 text-3xl font-extrabold text-[#991B1B]">
-                      {reconResult.leak_count}
+                      {localizeDigits(reconResult.leak_count, lang)}
                     </p>
                   </div>
 
                   <div
                     className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`}
                   >
-                    <p className="text-xs font-extrabold text-[#111111] uppercase">
+                    <p className="text-xs font-extrabold text-[#0C2641] uppercase">
                       ⚠ {t("नमिलेको कुल जोखिम रकम", "Total Leak Exposure")}
                     </p>
                     <p className="mt-1 text-2xl font-extrabold text-[#991B1B]">
-                      - {formatNPR(reconResult.total_leak_paisa)}
+                      - {formatNPR(reconResult.total_leak_paisa, lang)}
                     </p>
                   </div>
                 </div>
@@ -1518,7 +1580,7 @@ export default function ManagerPage() {
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
-                      <thead className="border-b-2 border-[#B91C1C] bg-[#FEE2E2] text-xs font-extrabold text-[#111111] uppercase">
+                      <thead className="border-b-2 border-[#B91C1C] bg-[#FEE2E2] text-xs font-extrabold text-[#0C2641] uppercase">
                         <tr>
                           <th className="px-4 py-3">Bank Ref</th>
                           <th className="px-4 py-3">{t("मिति", "Date")}</th>
@@ -1533,16 +1595,16 @@ export default function ManagerPage() {
                         {reconResult.leaks.map((leak) => (
                           <tr key={leak.bank_ref} className="bg-white">
                             <td className="px-4 py-3.5 font-mono text-xs font-extrabold text-[#991B1B]">
-                              {leak.bank_ref}
+                              {localizeDigits(leak.bank_ref, lang)}
                             </td>
-                            <td className="px-4 py-3.5 text-xs font-bold text-[#111111]">
-                              {leak.date}
+                            <td className="px-4 py-3.5 text-xs font-bold text-[#0C2641]">
+                              {localizeDigits(leak.date, lang)}
                             </td>
-                            <td className="px-4 py-3.5 font-bold text-[#111111]">
+                            <td className="px-4 py-3.5 font-bold text-[#0C2641]">
                               {leak.narration}
                             </td>
                             <td className="px-4 py-3.5 font-extrabold text-[#991B1B]">
-                              - {formatNPR(leak.amount_paisa)}
+                              - {formatNPR(leak.amount_paisa, lang)}
                             </td>
                             <td className="px-4 py-3.5 text-xs font-bold text-[#991B1B]">
                               ⚠ {leak.issue}
@@ -1561,8 +1623,8 @@ export default function ManagerPage() {
         {/* TAB 3: REGULATORY EXPORTS */}
         {activeTab === "exports" && (
           <div className="grid gap-5 md:grid-cols-2">
-            <div className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs">
-              <h3 className="text-lg font-extrabold text-[#111111]">
+            <div className="rounded-3xl border-2 border-[#1F3D61]/30 bg-white p-6 shadow-xs">
+              <h3 className="text-lg font-extrabold text-[#0C2641]">
                 {t(
                   "१-क्लिक NCRA अनुपालन प्रतिवेदन (PDF)",
                   "1-Click NCRA Compliance Whitepaper PDF"
@@ -1578,9 +1640,9 @@ export default function ManagerPage() {
                 type="button"
                 onClick={handleDownloadWhitepaper}
                 disabled={exportingPdf}
-                className={`mt-5 flex items-center gap-2 rounded-xl border-2 border-[#111111] px-5 py-3 text-sm font-extrabold text-white ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
+                className={`mt-5 flex items-center gap-2 rounded-xl border-2 border-[#C09840] px-5 py-3 text-sm font-extrabold text-white ${BRAND_THEME.buttonGradient}`}
               >
-                <FileDown className="h-4 w-4" />
+                <FileDown className="h-4 w-4 text-[#C09840]" />
                 {t(
                   "NCRA प्रतिवेदन PDF डाउनलोड गर्नुहोस्",
                   "Download NCRA Whitepaper PDF"
@@ -1588,8 +1650,8 @@ export default function ManagerPage() {
               </button>
             </div>
 
-            <div className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs">
-              <h3 className="text-lg font-extrabold text-[#111111]">
+            <div className="rounded-3xl border-2 border-[#C09840] bg-gradient-to-br from-[#FDF8EC] to-white p-6 shadow-xs">
+              <h3 className="text-lg font-extrabold text-[#0C2641]">
                 {t(
                   "नेपाल राष्ट्र बैंक रेगुलेटरी स्यान्डबक्स मापदण्ड",
                   "NRB Regulatory Sandbox Readiness"
@@ -1601,10 +1663,11 @@ export default function ManagerPage() {
                   "Non-custodial RegTech compliance layer aligned with NRB Regulatory Sandbox Guidelines (Annex 2 — RegTech & Financial Inclusion)."
                 )}
               </p>
-              <div className="mt-4 space-y-1.5 rounded-2xl border-2 border-neutral-200 bg-[#FAFAF8] p-4 text-xs font-bold text-[#111111]">
+              <div className="mt-4 space-y-1.5 rounded-2xl border-2 border-[#1F3D61]/25 bg-white p-4 text-xs font-bold text-[#0C2641]">
                 <p>
                   {t("सहकारी:", "Cooperative:")}{" "}
-                  {lang === "ne" ? coop.name_ne : coop.name_en} ({coop.reg_no})
+                  {lang === "ne" ? coop.name_ne : coop.name_en} (
+                  {localizeDigits(coop.reg_no, lang)})
                 </p>
                 <p>
                   {t(

@@ -20,8 +20,11 @@ import {
   FlaggedField,
   formatNPR,
   getAuth,
+  localizeDigits,
+  nprToPaisa,
 } from "@/lib/api";
 import {
+  BRAND_THEME,
   DEFAULT_COOP_SLUG,
   FINANCE_THEME,
   getVerifiedCoop,
@@ -48,7 +51,6 @@ export default function TellerCounterPage() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [ledgerTxs, setLedgerTxs] = useState<LiveTransaction[]>([]);
 
-  // Counter Form State (Deposits & Withdrawals Only — No Loan Approvals)
   const [txType, setTxType] = useState<CounterTxType>("DEPOSIT");
   const [memberId, setMemberId] = useState("M0014");
   const [channel, setChannel] = useState<PaymentChannel>("CASH");
@@ -88,17 +90,14 @@ export default function TellerCounterPage() {
     ledgerTxs
   );
 
-  const amountPaisa = Math.max(
-    0,
-    Math.round((parseFloat(amountNPR) || 0) * 100)
-  );
+  // Exact string-to-paisa integer parser
+  const amountPaisa = nprToPaisa(amountNPR);
   const isDuplicateRef = isDuplicateReference(referenceNo, ledgerTxs);
   const isOverdraft =
     txType === "WITHDRAWAL" &&
     memberLiveBalances !== null &&
     amountPaisa > memberLiveBalances.savingsPaisa;
 
-  // Counter-only today's summary
   const counterTxs = ledgerTxs.filter(
     (tx) =>
       tx.transaction_type === "DEPOSIT" || tx.transaction_type === "WITHDRAWAL"
@@ -113,13 +112,13 @@ export default function TellerCounterPage() {
   const runCounterValidation = (): FlaggedField[] => {
     const flags: FlaggedField[] = [];
     const normalizedId = memberId.trim().toUpperCase();
-    const cashLimitPaisa = 50000000; // NPR 5,00,000.00
+    const cashLimitPaisa = 50000000;
 
     if (amountPaisa <= 0) {
       flags.push({
         field: "amount_paisa",
-        actual: formatNPR(amountPaisa),
-        legal_limit: "> NPR 0.00",
+        actual: formatNPR(amountPaisa, lang),
+        legal_limit: `> ${formatNPR(0, lang)}`,
         law_citation: "Counter Integrity Guard — Positive Amount Required",
         message: t(
           "कारोबार रकम शून्यभन्दा बढी हुनुपर्छ।",
@@ -149,8 +148,8 @@ export default function TellerCounterPage() {
     ) {
       flags.push({
         field: "withdrawal_amount_paisa",
-        actual: formatNPR(amountPaisa),
-        legal_limit: `${formatNPR(memberLiveBalances.savingsPaisa)} (${t(
+        actual: formatNPR(amountPaisa, lang),
+        legal_limit: `${formatNPR(memberLiveBalances.savingsPaisa, lang)} (${t(
           "उपलब्ध बचत",
           "Available"
         )})`,
@@ -178,8 +177,8 @@ export default function TellerCounterPage() {
     if (channel === "CASH" && amountPaisa > cashLimitPaisa) {
       flags.push({
         field: "cash_amount_paisa",
-        actual: formatNPR(amountPaisa),
-        legal_limit: formatNPR(cashLimitPaisa),
+        actual: formatNPR(amountPaisa, lang),
+        legal_limit: formatNPR(cashLimitPaisa, lang),
         law_citation: "NRB AML/CFT Cash Threshold Directive",
         message: t(
           "रु. ५,००,००० भन्दा माथिको कारोबार नगद काउन्टरमा गर्न पाइँदैन।",
@@ -191,12 +190,12 @@ export default function TellerCounterPage() {
     if (txType === "WITHDRAWAL") {
       const nextDeposits = Math.max(1, liveStats.depositsPaisa - amountPaisa);
       const nextReserve = liveStats.liquidReservePaisa - amountPaisa;
-      const nextLiqPct = (nextReserve / nextDeposits) * 100;
+      const nextLiqPct = (nextReserve * 100) / nextDeposits;
       if (nextLiqPct < 15.0) {
         flags.push({
           field: "post_tx_liquidity_pct",
-          actual: `${nextLiqPct.toFixed(2)}%`,
-          legal_limit: "Min 15.0%",
+          actual: `${localizeDigits(nextLiqPct.toFixed(2), lang)}%`,
+          legal_limit: `Min ${localizeDigits("15.0", lang)}%`,
           law_citation: "Cooperatives Act, 2017 — Sec. 73 Liquidity Floor",
           message: t(
             "यो भुक्तानीले सहकारीको तरलता १५% भन्दा तल झार्नेछ — प्रबन्धकको स्वीकृति आवश्यक।",
@@ -220,7 +219,7 @@ export default function TellerCounterPage() {
       setFlaggedFields(localFlags);
       setBlockMessage(
         t(
-          `${localFlags.length} वटा नियम उल्लंघन भेटियो — काउन्टर कारोबार रोकियो।`,
+          `${localizeDigits(localFlags.length, lang)} वटा नियम उल्लंघन भेटियो — काउन्टर कारोबार रोकियो।`,
           `${localFlags.length} counter/statutory violation(s) caught — blocked before commit.`
         )
       );
@@ -298,21 +297,23 @@ export default function TellerCounterPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F5F0] px-4 py-6 sm:px-6">
+    <div className={`min-h-screen px-4 py-6 sm:px-6 ${BRAND_THEME.pageBg}`}>
       <div className="mx-auto max-w-6xl space-y-6">
-        {/* TOP TELLER COUNTER HEADER */}
-        <section className="flex flex-col justify-between gap-4 rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs md:flex-row md:items-center">
+        {/* TOP NAVY & GOLD COUNTER HEADER */}
+        <section
+          className={`flex flex-col justify-between gap-4 rounded-3xl border-2 border-[#C09840] p-6 text-white shadow-md md:flex-row md:items-center ${BRAND_THEME.heroGradient}`}
+        >
           <div>
-            <p className="text-xs font-extrabold tracking-wide text-[#0E7490] uppercase">
+            <p className="text-xs font-extrabold tracking-wide text-[#E5D3A3] uppercase">
               {lang === "ne" ? coop.name_ne : coop.name_en} • TELLER COUNTER
             </p>
-            <h1 className="mt-1 text-2xl font-extrabold text-[#111111]">
+            <h1 className="mt-1 text-2xl font-extrabold text-white">
               {t(
                 "टेलर नगद काउन्टर (बचत र भुक्तानी मात्र)",
                 "Teller Cash Counter (Deposits & Withdrawals)"
               )}
             </h1>
-            <p className="mt-0.5 text-sm font-semibold text-neutral-700">
+            <p className="mt-0.5 text-sm font-semibold text-[#E5D3A3]">
               {t(
                 "Maker-Checker सुरक्षा: कर्जा स्वीकृति, बैंक मिलान र दिन-अन्त्य क्लोज प्रबन्धकको लागि मात्र सुरक्षित छ।",
                 "Maker-Checker separation: Loan approvals, bank recon & day-end close are restricted to Manager."
@@ -320,8 +321,8 @@ export default function TellerCounterPage() {
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-2 rounded-2xl border-2 border-[#0E7490] bg-[#ECFEFF] px-4 py-3 text-xs font-extrabold text-[#164E63]">
-            <Lock className="h-4 w-4 shrink-0" />
+          <div className="inline-flex items-center gap-2 rounded-2xl border-2 border-[#C09840] bg-[#0C2641]/70 px-4 py-3 text-xs font-extrabold text-[#E5D3A3]">
+            <Lock className="h-4 w-4 shrink-0 text-[#C09840]" />
             <span>
               {t(
                 "टेलर: बिना महर्जन • काउन्टर #१",
@@ -336,40 +337,42 @@ export default function TellerCounterPage() {
           <div
             className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`}
           >
-            <p className="text-xs font-extrabold text-[#111111] uppercase">
+            <p className="text-xs font-extrabold text-[#0C2641] uppercase">
               + {t("काउन्टर कुल जम्मा (Inflow)", "Shift Deposits (Inflow)")}
             </p>
             <p className="mt-2 text-2xl font-extrabold text-[#14532D]">
-              + {formatNPR(totalInflowPaisa)}
+              + {formatNPR(totalInflowPaisa, lang)}
             </p>
           </div>
 
           <div
             className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`}
           >
-            <p className="text-xs font-extrabold text-[#111111] uppercase">
+            <p className="text-xs font-extrabold text-[#0C2641] uppercase">
               - {t("काउन्टर कुल भुक्तानी (Outflow)", "Shift Withdrawals (Outflow)")}
             </p>
             <p className="mt-2 text-2xl font-extrabold text-[#991B1B]">
-              - {formatNPR(totalOutflowPaisa)}
+              - {formatNPR(totalOutflowPaisa, lang)}
             </p>
           </div>
 
-          <div className="rounded-2xl border-2 border-neutral-300 bg-white p-4">
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111] uppercase">
+          <div className="rounded-2xl border-2 border-[#C09840] bg-gradient-to-br from-[#FDF8EC] to-white p-4">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641] uppercase">
               <span>{t("नगद कारोबार सीमा", "NRB Cash Cap")}</span>
-              <Landmark className="h-4 w-4 text-[#14532D]" />
+              <Landmark className="h-4 w-4 text-[#C09840]" />
             </div>
-            <p className="mt-2 text-2xl font-extrabold text-[#111111]">
-              NPR 5,00,000
+            <p className="mt-2 text-2xl font-extrabold text-[#0C2641]">
+              {formatNPR(50000000, lang)}
             </p>
             <p className="mt-0.5 text-xs font-bold text-neutral-700">
-              {t("माथि भएमा बैंक / ConnectIPS अनिवार्य", "Above cap requires Bank / ConnectIPS")}
+              {t(
+                "माथि भएमा बैंक / ConnectIPS अनिवार्य",
+                "Above cap requires Bank / ConnectIPS"
+              )}
             </p>
           </div>
         </section>
 
-        {/* EMMA DEVIATION TABLE */}
         <DeviationTable
           flaggedFields={flaggedFields}
           summaryMessage={blockMessage}
@@ -380,9 +383,8 @@ export default function TellerCounterPage() {
           {/* LEFT: FAST COUNTER ENTRY FORM */}
           <form
             onSubmit={handleSubmit}
-            className="space-y-5 rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs lg:col-span-7"
+            className="space-y-5 rounded-3xl border-2 border-[#1F3D61]/30 bg-white p-6 shadow-xs lg:col-span-7"
           >
-            {/* Big Color-Blind Safe Toggle: DEPOSIT vs WITHDRAWAL */}
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
@@ -393,8 +395,8 @@ export default function TellerCounterPage() {
                 }}
                 className={`flex items-center justify-center gap-2 rounded-2xl border-2 py-3.5 text-base font-extrabold transition ${
                   txType === "DEPOSIT"
-                    ? "border-[#111111] bg-[#14532D] text-white"
-                    : "border-neutral-300 bg-[#FAFAF8] text-[#111111] hover:border-[#111111]"
+                    ? "border-[#0C2641] bg-[#14532D] text-white"
+                    : "border-[#1F3D61]/30 bg-[#F8FAFC] text-[#0C2641] hover:border-[#15803D]"
                 }`}
               >
                 <ArrowUpRight className="h-5 w-5" />
@@ -410,8 +412,8 @@ export default function TellerCounterPage() {
                 }}
                 className={`flex items-center justify-center gap-2 rounded-2xl border-2 py-3.5 text-base font-extrabold transition ${
                   txType === "WITHDRAWAL"
-                    ? "border-[#111111] bg-[#991B1B] text-white"
-                    : "border-neutral-300 bg-[#FAFAF8] text-[#111111] hover:border-[#111111]"
+                    ? "border-[#0C2641] bg-[#991B1B] text-white"
+                    : "border-[#1F3D61]/30 bg-[#F8FAFC] text-[#0C2641] hover:border-[#B91C1C]"
                 }`}
               >
                 <ArrowDownRight className="h-5 w-5" />
@@ -431,7 +433,7 @@ export default function TellerCounterPage() {
 
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                   {t("सदस्य नं. *", "Member ID *")}
                 </label>
                 <input
@@ -440,14 +442,14 @@ export default function TellerCounterPage() {
                   required
                   value={memberId}
                   onChange={(e) => setMemberId(e.target.value.toUpperCase())}
-                  className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-extrabold text-[#111111] ${
+                  className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-extrabold text-[#0C2641] ${
                     matchedMember ? "border-[#15803D]" : "border-[#B91C1C]"
                   }`}
                 />
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                   {t("प्रमाणित सदस्य (स्वतः भरिने)", "Verified Member (Locked)")}
                 </label>
                 <div
@@ -475,54 +477,54 @@ export default function TellerCounterPage() {
                 </div>
               </div>
 
-              {/* Member Live Balance Strip */}
               {matchedMember && memberLiveBalances && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-neutral-300 bg-[#FAFAF8] px-4 py-2.5 text-xs font-extrabold sm:col-span-2">
-                  <span className="text-[#111111]">
-                    ✓ {matchedMember.member_id} • {matchedMember.phone}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#1F3D61]/25 bg-[#F8FAFC] px-4 py-2.5 text-xs font-extrabold sm:col-span-2">
+                  <span className="text-[#0C2641]">
+                    ✓ {localizeDigits(matchedMember.member_id, lang)} •{" "}
+                    {localizeDigits(matchedMember.phone, lang)}
                   </span>
                   <span className="text-[#14532D]">
                     {t("उपलब्ध बचत:", "Available Savings:")} +{" "}
-                    {formatNPR(memberLiveBalances.savingsPaisa)}
+                    {formatNPR(memberLiveBalances.savingsPaisa, lang)}
                   </span>
                 </div>
               )}
 
               <div>
-                <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                   {t("रकम (रुपैयाँ NPR) *", "Amount (NPR) *")}
                 </label>
                 <input
                   type="number"
-                  min="1"
+                  min="0.01"
                   step="0.01"
                   required
                   value={amountNPR}
                   onChange={(e) => setAmountNPR(e.target.value)}
-                  className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 text-base font-extrabold text-[#111111] ${
-                    isOverdraft ? "border-[#B91C1C]" : "border-neutral-500"
+                  className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 text-base font-extrabold text-[#0C2641] ${
+                    isOverdraft ? "border-[#B91C1C]" : "border-[#1F3D61]/50"
                   }`}
                 />
                 {isOverdraft && memberLiveBalances ? (
                   <p className="mt-1 text-xs font-extrabold text-[#991B1B]">
                     ⚠ {t("पर्याप्त बचत छैन!", "Insufficient savings!")} (
-                    {formatNPR(memberLiveBalances.savingsPaisa)})
+                    {formatNPR(memberLiveBalances.savingsPaisa, lang)})
                   </p>
                 ) : (
                   <p className="mt-1 text-xs font-bold text-[#14532D]">
-                    {formatNPR(amountPaisa)}
+                    {formatNPR(amountPaisa, lang)}
                   </p>
                 )}
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                   {t("भुक्तानी माध्यम *", "Channel *")}
                 </label>
                 <select
                   value={channel}
                   onChange={(e) => setChannel(e.target.value as PaymentChannel)}
-                  className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                  className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3.5 py-2.5 text-sm font-bold text-[#0C2641]"
                 >
                   <option value="CASH">
                     {t("नगद (अधिकतम रु. ५ लाख)", "Cash (Max NPR 5L)")}
@@ -535,7 +537,7 @@ export default function TellerCounterPage() {
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                   {t("भौचर / रसिद नं. *", "Voucher / Ref No. *")}
                 </label>
                 <input
@@ -543,14 +545,14 @@ export default function TellerCounterPage() {
                   required
                   value={referenceNo}
                   onChange={(e) => setReferenceNo(e.target.value)}
-                  className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-bold text-[#111111] ${
-                    isDuplicateRef ? "border-[#B91C1C]" : "border-neutral-500"
+                  className={`w-full rounded-xl border-2 bg-white px-3.5 py-2.5 font-mono text-sm font-bold text-[#0C2641] ${
+                    isDuplicateRef ? "border-[#B91C1C]" : "border-[#1F3D61]/50"
                   }`}
                 />
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-bold text-[#111111]">
+                <label className="mb-1.5 block text-sm font-bold text-[#0C2641]">
                   {t("कैफियत *", "Remarks *")}
                 </label>
                 <input
@@ -558,7 +560,7 @@ export default function TellerCounterPage() {
                   required
                   value={purpose}
                   onChange={(e) => setPurpose(e.target.value)}
-                  className="w-full rounded-xl border-2 border-neutral-500 bg-white px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                  className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3.5 py-2.5 text-sm font-bold text-[#0C2641]"
                 />
               </div>
             </div>
@@ -566,7 +568,7 @@ export default function TellerCounterPage() {
             <button
               type="submit"
               disabled={submitting}
-              className={`flex w-full items-center justify-center gap-2 rounded-xl border-2 border-[#111111] py-3.5 text-base font-extrabold text-white transition disabled:opacity-50 ${
+              className={`flex w-full items-center justify-center gap-2 rounded-xl border-2 border-[#0C2641] py-3.5 text-base font-extrabold text-white transition disabled:opacity-50 ${
                 txType === "DEPOSIT"
                   ? "bg-[#14532D] hover:bg-[#0D3B20]"
                   : "bg-[#991B1B] hover:bg-[#7F1D1D]"
@@ -576,8 +578,14 @@ export default function TellerCounterPage() {
               {submitting
                 ? t("जाँच हुँदैछ...", "Validating...")
                 : txType === "DEPOSIT"
-                ? t("बचत जम्मा गरी रसिद निकाल्नुहोस्", "Post Deposit & Issue Receipt")
-                : t("भुक्तानी गरी रसिद निकाल्नुहोस्", "Post Withdrawal & Issue Receipt")}
+                ? t(
+                    "बचत जम्मा गरी रसिद निकाल्नुहोस्",
+                    "Post Deposit & Issue Receipt"
+                  )
+                : t(
+                    "भुक्तानी गरी रसिद निकाल्नुहोस्",
+                    "Post Withdrawal & Issue Receipt"
+                  )}
             </button>
           </form>
 
@@ -593,22 +601,25 @@ export default function TellerCounterPage() {
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1 rounded-lg border-2 border-[#111111] bg-white px-2.5 py-1 text-xs font-extrabold text-[#111111] hover:bg-neutral-100"
+                    className="inline-flex items-center gap-1 rounded-lg border-2 border-[#0C2641] bg-white px-2.5 py-1 text-xs font-extrabold text-[#0C2641] hover:bg-[#EEF3F9]"
                   >
                     <Printer className="h-3.5 w-3.5" />
                     {t("प्रिन्ट", "Print")}
                   </button>
                 </div>
 
-                <div className="mt-3 space-y-1.5 text-xs font-bold text-[#111111]">
+                <div className="mt-3 space-y-1.5 text-xs font-bold text-[#0C2641]">
                   <p className="flex justify-between">
                     <span>{t("रसिद नं.:", "Receipt ID:")}</span>
-                    <span className="font-mono">{lastReceipt.id}</span>
+                    <span className="font-mono">
+                      {localizeDigits(lastReceipt.id, lang)}
+                    </span>
                   </p>
                   <p className="flex justify-between">
                     <span>{t("सदस्य:", "Member:")}</span>
                     <span>
-                      {lastReceipt.member_name} ({lastReceipt.member_id})
+                      {lastReceipt.member_name} (
+                      {localizeDigits(lastReceipt.member_id, lang)})
                     </span>
                   </p>
                   <p className="flex justify-between">
@@ -621,12 +632,14 @@ export default function TellerCounterPage() {
                       }
                     >
                       {lastReceipt.transaction_type === "DEPOSIT" ? "+" : "-"}{" "}
-                      {formatNPR(lastReceipt.amount_paisa)}
+                      {formatNPR(lastReceipt.amount_paisa, lang)}
                     </span>
                   </p>
                   <p className="flex justify-between">
                     <span>{t("भौचर नं.:", "Ref No.:")}</span>
-                    <span className="font-mono">{lastReceipt.reference_no}</span>
+                    <span className="font-mono">
+                      {localizeDigits(lastReceipt.reference_no, lang)}
+                    </span>
                   </p>
                 </div>
 
@@ -643,8 +656,8 @@ export default function TellerCounterPage() {
               </div>
             )}
 
-            <div className="rounded-3xl border-2 border-neutral-300 bg-white p-5 shadow-xs">
-              <h2 className="mb-3 text-base font-extrabold text-[#111111]">
+            <div className="rounded-3xl border-2 border-[#1F3D61]/30 bg-white p-5 shadow-xs">
+              <h2 className="mb-3 text-base font-extrabold text-[#0C2641]">
                 {t("हालैका काउन्टर कारोबारहरू", "Recent Counter Entries")}
               </h2>
               <div className="max-h-[360px] space-y-2.5 overflow-y-auto pr-1">
@@ -653,14 +666,15 @@ export default function TellerCounterPage() {
                   return (
                     <div
                       key={tx.id}
-                      className="flex items-center justify-between gap-2 rounded-2xl border border-neutral-300 bg-[#FAFAF8] px-3.5 py-2.5"
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-[#1F3D61]/25 bg-[#F8FAFC] px-3.5 py-2.5"
                     >
                       <div>
-                        <p className="text-xs font-extrabold text-[#111111]">
-                          {tx.member_name} ({tx.member_id})
+                        <p className="text-xs font-extrabold text-[#0C2641]">
+                          {tx.member_name} ({localizeDigits(tx.member_id, lang)})
                         </p>
                         <p className="font-mono text-[11px] font-semibold text-neutral-700">
-                          {tx.reference_no} • {tx.timestamp}
+                          {localizeDigits(tx.reference_no, lang)} •{" "}
+                          {localizeDigits(tx.timestamp, lang)}
                         </p>
                       </div>
                       <span
@@ -668,7 +682,7 @@ export default function TellerCounterPage() {
                           isIn ? "text-[#14532D]" : "text-[#991B1B]"
                         }`}
                       >
-                        {isIn ? "+" : "-"} {formatNPR(tx.amount_paisa)}
+                        {isIn ? "+" : "-"} {formatNPR(tx.amount_paisa, lang)}
                       </span>
                     </div>
                   );

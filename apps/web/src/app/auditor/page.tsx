@@ -17,8 +17,15 @@ import {
   Terminal,
   Activity,
 } from "lucide-react";
-import { apiFetch, AuthSession, formatNPR, getAuth } from "@/lib/api";
 import {
+  apiFetch,
+  AuthSession,
+  formatNPR,
+  getAuth,
+  localizeDigits,
+} from "@/lib/api";
+import {
+  BRAND_THEME,
   DEFAULT_COOP_SLUG,
   FINANCE_THEME,
   getVerifiedCoop,
@@ -74,7 +81,7 @@ const INITIAL_ALERTS: AscAlert[] = [
     title_ne: "सञ्चालक मिलेमतो सञ्जाल र गैरकानुनी कर्जा जमानत",
     member_id: "M0002",
     member_name: "Narayan Shrestha → M0088 / M0091",
-    amount_paisa: 117000000, // NPR 11,70,000.00
+    amount_paisa: 117000000,
     z_score: 4.9,
     law_citation: "Cooperatives Act, 2017 — Sec. 46 & Sec. 122(e)",
     factors_en: [
@@ -83,7 +90,7 @@ const INITIAL_ALERTS: AscAlert[] = [
       "Duplicate land parcel collateral detected across M0088 and M0091",
     ],
     factors_ne: [
-      "गतिविधि Z-score +4.9σ: ४८ घण्टाभित्र २ सम्बन्धित कर्जा स्वीकृत",
+      "गतिविधि Z-score +४.९σ: ४८ घण्टाभित्र २ सम्बन्धित कर्जा स्वीकृत",
       "सञ्चालक M0002 र दुवै ऋणीको बैंक खाता विवरण मेल खाएको",
       "M0088 र M0091 मा एउटै जग्गाको धितो दोहोर्याएर राखिएको",
     ],
@@ -96,7 +103,7 @@ const INITIAL_ALERTS: AscAlert[] = [
     title_ne: "अभिलेख बाहिरको बैंक नगद चुहावट (नबिल बैंक मिलान)",
     member_id: "NABIL-9930",
     member_name: "Unlinked External A/C #4419",
-    amount_paisa: 77000000, // NPR 7,70,000.00
+    amount_paisa: 77000000,
     z_score: 4.6,
     law_citation: "NRB AML/CFT Directive & Sec. 73 Reconciliation Rule",
     factors_en: [
@@ -105,7 +112,7 @@ const INITIAL_ALERTS: AscAlert[] = [
     ],
     factors_ne: [
       "नबिल बैंकबाट झिकिएको रु. ४.५ लाख र रु. ३.२ लाख सहकारी लेजरमा नदेखिएको",
-      "सामान्य कार्यालय समय बाहिरको भुक्तानी (Z-score +4.6σ)",
+      "सामान्य कार्यालय समय बाहिरको भुक्तानी (Z-score +४.६σ)",
     ],
     created_at: "Today, 09:30 NST",
   },
@@ -116,7 +123,7 @@ const INITIAL_ALERTS: AscAlert[] = [
     title_ne: "रु. ५,००,००० नगद सीमा नजिक विभाजित नगद जम्मा",
     member_id: "M0042",
     member_name: "Hari Bahadur Thapa",
-    amount_paisa: 49500000, // NPR 4,95,000.00
+    amount_paisa: 49500000,
     z_score: 2.9,
     law_citation: "NRB AML/CFT Smurfing / Structuring Watch",
     factors_en: [
@@ -125,7 +132,7 @@ const INITIAL_ALERTS: AscAlert[] = [
     ],
     factors_ne: [
       "रु. ५ लाखको सीमाभन्दा ठीक तल लगातार ३ पटक नगद जम्मा (रु. ४.९०–४.९५ लाख)",
-      "साप्ताहिक व्यवहार Z-score +2.9σ — आयस्रोत KYC स्पष्टीकरण आवश्यक",
+      "साप्ताहिक व्यवहार Z-score +२.९σ — आयस्रोत KYC स्पष्टीकरण आवश्यक",
     ],
     created_at: "2 days ago",
   },
@@ -145,7 +152,7 @@ async function buildHashChain(tamperSeqNo?: number): Promise<LedgerChainBlock[]>
       batch_date: "2026-12-24",
       tx_id: "TX-2026-0841",
       member_id: "M0014",
-      amount: 10000000, // Sita Tamang NPR 1,00,000.00
+      amount: 10000000,
     },
     {
       seq_no: 413,
@@ -163,8 +170,8 @@ async function buildHashChain(tamperSeqNo?: number): Promise<LedgerChainBlock[]>
     },
   ];
 
-  // 1. Compute original sealed chain
-  let prevSealed = "0000000000000000000000000000000000000000000000000000000000000000";
+  let prevSealed =
+    "0000000000000000000000000000000000000000000000000000000000000000";
   const sealedHashes: string[] = [];
   const prevHashes: string[] = [];
 
@@ -177,15 +184,14 @@ async function buildHashChain(tamperSeqNo?: number): Promise<LedgerChainBlock[]>
     prevSealed = h;
   }
 
-  // 2. Recompute live chain (with optional Rogue DBA SQL edit on `tamperSeqNo`)
-  let prevLive = "0000000000000000000000000000000000000000000000000000000000000000";
+  let prevLive =
+    "0000000000000000000000000000000000000000000000000000000000000000";
   let brokenUpstream = false;
   const blocks: LedgerChainBlock[] = [];
 
   for (let i = 0; i < baseRows.length; i++) {
     const r = baseRows[i];
     const isDirectlyTampered = tamperSeqNo === r.seq_no;
-    // Rogue DBA secretly slashes Sita's NPR 1,00,000 deposit down to NPR 10,000 directly in SQL
     const liveAmount = isDirectlyTampered ? 1000000 : r.amount;
 
     const recomputed = await sha256Hex(
@@ -224,17 +230,14 @@ export default function AuditorWorkbenchPage() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [activeTab, setActiveTab] = useState<AuditorTab>("alerts");
 
-  // Alerts & Verdict State
   const [alerts, setAlerts] = useState<AscAlert[]>(INITIAL_ALERTS);
   const [selectedAlertId, setSelectedAlertId] = useState<string>("ASC-2026-901");
   const [verdictNote, setVerdictNote] = useState("");
   const [sealingVerdict, setSealingVerdict] = useState(false);
 
-  // External Collusion Graph (if backend API responds)
   const [externalGraph, setExternalGraph] =
     useState<CollusionGraphPayload | null>(null);
 
-  // Live DBA Tamper Simulator State
   const [chainBlocks, setChainBlocks] = useState<LedgerChainBlock[]>([]);
   const [tamperActive, setTamperActive] = useState(false);
   const [tamperLoading, setTamperLoading] = useState(false);
@@ -242,8 +245,6 @@ export default function AuditorWorkbenchPage() {
 
   useEffect(() => {
     setSession(getAuth());
-
-    // Build initial verified cryptographic hash chain locally
     buildHashChain().then(setChainBlocks);
 
     // Try live backend APIs silently (keeps demo state when offline)
@@ -369,7 +370,7 @@ export default function AuditorWorkbenchPage() {
     setChainBlocks(brokenChain);
     setTamperActive(true);
     setSqlLog(
-      "UPDATE ledger_entries SET amount_paisa = 1000000 WHERE seq_no = 412; -- Altered Sita Tamang's NPR 1,00,000.00 → NPR 10,000.00 directly in DB!"
+      "UPDATE ledger_entries SET amount_paisa = 1000000 WHERE seq_no = 412; -- Altered Sita Tamang's NPR 1,00,000.00 -> NPR 10,000.00 directly in DB!"
     );
     setTamperLoading(false);
   };
@@ -396,21 +397,23 @@ export default function AuditorWorkbenchPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F5F0] px-4 py-6 sm:px-6">
+    <div className={`min-h-screen px-4 py-6 sm:px-6 ${BRAND_THEME.pageBg}`}>
       <div className="mx-auto max-w-6xl space-y-6">
-        {/* TOP HEADER BANNER */}
-        <section className="flex flex-col justify-between gap-4 rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs md:flex-row md:items-center">
+        {/* TOP NAVY & GOLD HEADER BANNER */}
+        <section
+          className={`flex flex-col justify-between gap-4 rounded-3xl border-2 border-[#C09840] p-6 text-white shadow-md md:flex-row md:items-center ${BRAND_THEME.heroGradient}`}
+        >
           <div>
-            <p className="text-xs font-extrabold tracking-wide text-[#991B1B] uppercase">
+            <p className="text-xs font-extrabold tracking-wide text-[#E5D3A3] uppercase">
               {lang === "ne" ? coop.name_ne : coop.name_en} • ASC AUDITOR
             </p>
-            <h1 className="mt-1 text-2xl font-extrabold text-[#111111]">
+            <h1 className="mt-1 text-2xl font-extrabold text-white">
               {t(
                 "लेखा सुपरीवेक्षण समिति कार्यकक्ष (ASC Workbench)",
                 "Audit & Supervision Committee (ASC) Workbench"
               )}
             </h1>
-            <p className="mt-0.5 text-sm font-semibold text-neutral-700">
+            <p className="mt-0.5 text-sm font-semibold text-[#E5D3A3]">
               {t(
                 "Z-Score जोखिम मूल्याङ्कन, मिलेमतो सञ्जाल ग्राफ र लाइभ DBA छेडछाड जाँच",
                 "Z-Score Anomaly Queue, Interactive Insider Collusion Graph & Live DBA Tamper Detection"
@@ -418,7 +421,6 @@ export default function AuditorWorkbenchPage() {
             </p>
           </div>
 
-          {/* LIVE INTEGRITY STATUS BADGE */}
           <button
             type="button"
             onClick={() => setActiveTab("tamper")}
@@ -441,7 +443,10 @@ export default function AuditorWorkbenchPage() {
               </p>
               <p className="text-[11px] font-bold text-neutral-800">
                 {tamperActive
-                  ? t("Seq #412 (2026-12-24) भङ्ग भयो", "Broken at Seq #412 (2026-12-24)")
+                  ? t(
+                      "Seq #४१२ (२०२६-१२-२४) भङ्ग भयो",
+                      "Broken at Seq #412 (2026-12-24)"
+                    )
                   : t("सबै ब्लक SHA-256 प्रमाणित", "All blocks SHA-256 verified")}
               </p>
             </div>
@@ -453,42 +458,46 @@ export default function AuditorWorkbenchPage() {
           <div
             className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`}
           >
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
-              <span>{t("तत्काल कारबाही (Immediate)", "Immediate Escalations")}</span>
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
+              <span>
+                {t("तत्काल कारबाही (Immediate)", "Immediate Escalations")}
+              </span>
               <Flame className="h-4 w-4 text-[#991B1B]" />
             </div>
             <p className="mt-2 text-2xl font-extrabold text-[#991B1B]">
-              ⚠ {immediateAlerts.length}
+              ⚠ {localizeDigits(immediateAlerts.length, lang)}
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-800">
-              {t("Z-Score > 4.0σ उच्च जोखिम", "High-risk Z-score > 4.0σ")}
+              {t("Z-Score > ४.०σ उच्च जोखिम", "High-risk Z-score > 4.0σ")}
             </p>
           </div>
 
           <div
             className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.warningBg} ${FINANCE_THEME.warningBorder}`}
           >
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
               <span>{t("साप्ताहिक समीक्षा (Weekly)", "Weekly Review Queue")}</span>
-              <Clock className="h-4 w-4 text-[#78350F]" />
+              <Clock className="h-4 w-4 text-[#C09840]" />
             </div>
-            <p className="mt-2 text-2xl font-extrabold text-[#78350F]">
-              ▲ {weeklyAlerts.length}
+            <p className="mt-2 text-2xl font-extrabold text-[#0C2641]">
+              ▲ {localizeDigits(weeklyAlerts.length, lang)}
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-800">
               {t("विभाजित नगद र KYC निगरानी", "Structuring & KYC watch")}
             </p>
           </div>
 
-          <div className="rounded-2xl border-2 border-neutral-300 bg-white p-4">
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
-              <span>{t("फैसला बाँकी / सिल भएको", "Open / Sealed Verdicts")}</span>
-              <Gavel className="h-4 w-4 text-[#111111]" />
+          <div className="rounded-2xl border-2 border-[#1F3D61]/30 bg-white p-4">
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
+              <span>
+                {t("फैसला बाँकी / सिल भएको", "Open / Sealed Verdicts")}
+              </span>
+              <Gavel className="h-4 w-4 text-[#1F3D61]" />
             </div>
-            <p className="mt-2 text-2xl font-extrabold text-[#111111]">
-              {openCount}{" "}
+            <p className="mt-2 text-2xl font-extrabold text-[#0C2641]">
+              {localizeDigits(openCount, lang)}{" "}
               <span className="text-sm font-bold text-[#14532D]">
-                / ✓ {sealedCount} {t("सिल", "Sealed")}
+                / ✓ {localizeDigits(sealedCount, lang)} {t("सिल", "Sealed")}
               </span>
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-700">
@@ -503,8 +512,10 @@ export default function AuditorWorkbenchPage() {
                 : `${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#111111]">
-              <span>{t("मर्कल / ह्यास चेन स्थिति", "Hash-Chain Integrity")}</span>
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
+              <span>
+                {t("मर्कल / ह्यास चेन स्थिति", "Hash-Chain Integrity")}
+              </span>
               <Database
                 className={`h-4 w-4 ${
                   tamperActive ? "text-[#991B1B]" : "text-[#14532D]"
@@ -516,16 +527,19 @@ export default function AuditorWorkbenchPage() {
                 tamperActive ? "text-[#991B1B]" : "text-[#14532D]"
               }`}
             >
-              {tamperActive ? "⚠ TAMPERED" : "✓ 100% VERIFIED"}
+              {tamperActive
+                ? "⚠ TAMPERED"
+                : `✓ ${localizeDigits(100, lang)}% VERIFIED`}
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-800">
-              {chainBlocks.length} {t("ब्लकहरू जाँच गरियो", "ledger blocks audited")}
+              {localizeDigits(chainBlocks.length, lang)}{" "}
+              {t("ब्लकहरू जाँच गरियो", "ledger blocks audited")}
             </p>
           </div>
         </section>
 
         {/* TAB NAVIGATION */}
-        <div className="flex flex-wrap gap-2 border-b-2 border-neutral-300 pb-2">
+        <div className="flex flex-wrap gap-2 border-b-2 border-[#1F3D61]/25 pb-2">
           {[
             {
               key: "alerts",
@@ -555,23 +569,24 @@ export default function AuditorWorkbenchPage() {
                 onClick={() => setActiveTab(tab.key as AuditorTab)}
                 className={`flex items-center gap-2 rounded-xl border-2 px-4 py-2.5 text-sm font-extrabold transition ${
                   isActive
-                    ? "border-[#111111] bg-[#111111] text-white"
-                    : "border-neutral-300 bg-white text-[#111111] hover:border-[#111111]"
+                    ? "border-[#C09840] bg-gradient-to-r from-[#0C2641] to-[#1F3D61] text-white"
+                    : "border-[#1F3D61]/30 bg-white text-[#0C2641] hover:border-[#C09840]"
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon
+                  className={`h-4 w-4 ${
+                    isActive ? "text-[#C09840]" : "text-[#1F3D61]"
+                  }`}
+                />
                 {tab.label}
               </button>
             );
           })}
         </div>
 
-        {/* ============================================================
-            TAB 1: ALERT TRIAGE QUEUE & VERDICT SEALING
-            ============================================================ */}
+        {/* TAB 1: ALERT QUEUE & VERDICT SEALING */}
         {activeTab === "alerts" && (
           <div className="grid gap-6 lg:grid-cols-12">
-            {/* LEFT: IMMEDIATE + WEEKLY LIST */}
             <div className="space-y-4 lg:col-span-5">
               <div className="space-y-2.5">
                 <h2 className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-[#991B1B] uppercase">
@@ -590,13 +605,14 @@ export default function AuditorWorkbenchPage() {
                       onClick={() => setSelectedAlertId(item.id)}
                       className={`w-full rounded-2xl border-2 p-4 text-left transition ${
                         isSelected
-                          ? "border-[#111111] bg-white shadow-sm ring-2 ring-[#111111]/15"
+                          ? "border-[#0C2641] bg-white shadow-sm ring-2 ring-[#C09840]"
                           : "border-[#B91C1C]/60 bg-[#FEF2F2]/70 hover:border-[#991B1B] hover:bg-white"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-xs font-extrabold text-[#991B1B]">
-                          ⚠ {item.id} • Z +{item.z_score}σ
+                          ⚠ {localizeDigits(item.id, lang)} • Z +
+                          {localizeDigits(item.z_score, lang)}σ
                         </span>
                         {item.verdict ? (
                           <span className="rounded-full border border-[#15803D] bg-[#ECFDF5] px-2 py-0.5 text-[10px] font-extrabold text-[#14532D]">
@@ -608,13 +624,13 @@ export default function AuditorWorkbenchPage() {
                           </span>
                         )}
                       </div>
-                      <p className="mt-1.5 text-sm font-extrabold text-[#111111]">
+                      <p className="mt-1.5 text-sm font-extrabold text-[#0C2641]">
                         {lang === "ne" ? item.title_ne : item.title_en}
                       </p>
                       <div className="mt-2 flex items-center justify-between text-xs font-bold text-neutral-700">
                         <span>{item.member_name}</span>
                         <span className="text-[#991B1B]">
-                          - {formatNPR(item.amount_paisa)}
+                          - {formatNPR(item.amount_paisa, lang)}
                         </span>
                       </div>
                     </button>
@@ -623,8 +639,8 @@ export default function AuditorWorkbenchPage() {
               </div>
 
               <div className="space-y-2.5 pt-2">
-                <h2 className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-[#78350F] uppercase">
-                  <Clock className="h-4 w-4" />
+                <h2 className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-[#0C2641] uppercase">
+                  <Clock className="h-4 w-4 text-[#C09840]" />
                   {t(
                     "साप्ताहिक निगरानी सूची (Weekly)",
                     "Weekly Review Queue"
@@ -639,30 +655,31 @@ export default function AuditorWorkbenchPage() {
                       onClick={() => setSelectedAlertId(item.id)}
                       className={`w-full rounded-2xl border-2 p-4 text-left transition ${
                         isSelected
-                          ? "border-[#111111] bg-white shadow-sm ring-2 ring-[#111111]/15"
-                          : "border-[#B45309]/60 bg-[#FFFBEB]/80 hover:border-[#B45309] hover:bg-white"
+                          ? "border-[#0C2641] bg-white shadow-sm ring-2 ring-[#C09840]"
+                          : "border-[#C09840] bg-[#FDF8EC] hover:border-[#0C2641] hover:bg-white"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-extrabold text-[#78350F]">
-                          ▲ {item.id} • Z +{item.z_score}σ
+                        <span className="font-mono text-xs font-extrabold text-[#0C2641]">
+                          ▲ {localizeDigits(item.id, lang)} • Z +
+                          {localizeDigits(item.z_score, lang)}σ
                         </span>
                         {item.verdict ? (
                           <span className="rounded-full border border-[#15803D] bg-[#ECFDF5] px-2 py-0.5 text-[10px] font-extrabold text-[#14532D]">
                             ✓ {t("सिल भयो", "SEALED")}
                           </span>
                         ) : (
-                          <span className="rounded-full border border-[#B45309] bg-white px-2 py-0.5 text-[10px] font-extrabold text-[#78350F]">
+                          <span className="rounded-full border border-[#C09840] bg-white px-2 py-0.5 text-[10px] font-extrabold text-[#0C2641]">
                             {t("समीक्षा", "REVIEW")}
                           </span>
                         )}
                       </div>
-                      <p className="mt-1.5 text-sm font-extrabold text-[#111111]">
+                      <p className="mt-1.5 text-sm font-extrabold text-[#0C2641]">
                         {lang === "ne" ? item.title_ne : item.title_en}
                       </p>
                       <div className="mt-2 flex items-center justify-between text-xs font-bold text-neutral-700">
                         <span>{item.member_name}</span>
-                        <span>{formatNPR(item.amount_paisa)}</span>
+                        <span>{formatNPR(item.amount_paisa, lang)}</span>
                       </div>
                     </button>
                   );
@@ -670,9 +687,8 @@ export default function AuditorWorkbenchPage() {
               </div>
             </div>
 
-            {/* RIGHT: SELECTED ALERT FORENSIC DETAIL & VERDICT FORM */}
             {selectedAlert && (
-              <div className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs lg:col-span-7">
+              <div className="rounded-3xl border-2 border-[#1F3D61]/30 bg-white p-6 shadow-xs lg:col-span-7">
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-neutral-200 pb-4">
                   <div>
                     <span
@@ -683,9 +699,10 @@ export default function AuditorWorkbenchPage() {
                       }`}
                     >
                       {selectedAlert.tier === "IMMEDIATE" ? "⚠ " : "▲ "}
-                      {selectedAlert.id} • {selectedAlert.created_at}
+                      {localizeDigits(selectedAlert.id, lang)} •{" "}
+                      {localizeDigits(selectedAlert.created_at, lang)}
                     </span>
-                    <h2 className="mt-2 text-xl font-extrabold text-[#111111]">
+                    <h2 className="mt-2 text-xl font-extrabold text-[#0C2641]">
                       {lang === "ne"
                         ? selectedAlert.title_ne
                         : selectedAlert.title_en}
@@ -703,14 +720,13 @@ export default function AuditorWorkbenchPage() {
                       {t("जोखिम रकम", "Flagged Amount")}
                     </p>
                     <p className="text-lg font-extrabold text-[#991B1B]">
-                      {formatNPR(selectedAlert.amount_paisa)}
+                      {formatNPR(selectedAlert.amount_paisa, lang)}
                     </p>
                   </div>
                 </div>
 
-                {/* Z-Score Meter */}
-                <div className="mt-5 rounded-2xl border-2 border-neutral-200 bg-[#FAFAF8] p-4">
-                  <div className="flex items-center justify-between text-sm font-extrabold text-[#111111]">
+                <div className="mt-5 rounded-2xl border-2 border-[#1F3D61]/20 bg-[#F8FAFC] p-4">
+                  <div className="flex items-center justify-between text-sm font-extrabold text-[#0C2641]">
                     <span className="flex items-center gap-1.5">
                       <Activity className="h-4 w-4 text-[#991B1B]" />
                       {t(
@@ -719,30 +735,33 @@ export default function AuditorWorkbenchPage() {
                       )}
                     </span>
                     <span className="text-[#991B1B]">
-                      +{selectedAlert.z_score.toFixed(1)}σ (
+                      +{localizeDigits(selectedAlert.z_score.toFixed(1), lang)}σ
+                      (
                       {selectedAlert.z_score >= 4
                         ? t("अति उच्च", "Critical")
                         : t("मध्यम", "Elevated")}
                       )
                     </span>
                   </div>
-                  <div className="mt-2 h-3 w-full overflow-hidden rounded-full border border-neutral-400 bg-white">
+                  <div className="mt-2 h-3 w-full overflow-hidden rounded-full border border-[#1F3D61]/40 bg-white">
                     <div
                       className={`h-full ${
                         selectedAlert.z_score >= 4
                           ? "bg-[#991B1B]"
-                          : "bg-[#B45309]"
+                          : "bg-[#C09840]"
                       }`}
                       style={{
-                        width: `${Math.min(100, (selectedAlert.z_score / 5.5) * 100)}%`,
+                        width: `${Math.min(
+                          100,
+                          (selectedAlert.z_score / 5.5) * 100
+                        )}%`,
                       }}
                     />
                   </div>
                 </div>
 
-                {/* Forensic Factor Bullets */}
                 <div className="mt-5">
-                  <p className="mb-2.5 text-xs font-extrabold tracking-wide text-[#111111] uppercase">
+                  <p className="mb-2.5 text-xs font-extrabold tracking-wide text-[#0C2641] uppercase">
                     {t(
                       "अलर्ट उत्पन्न हुनुका प्रमाणित कारणहरू",
                       "Deterministic Risk Factors Detected"
@@ -755,7 +774,7 @@ export default function AuditorWorkbenchPage() {
                     ).map((factor, idx) => (
                       <li
                         key={idx}
-                        className="flex items-start gap-2.5 rounded-xl border border-neutral-300 bg-[#FAFAF8] px-3.5 py-2.5 text-sm font-bold text-[#111111]"
+                        className="flex items-start gap-2.5 rounded-xl border border-[#1F3D61]/25 bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-bold text-[#0C2641]"
                       >
                         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#991B1B]" />
                         <span>{factor}</span>
@@ -764,7 +783,6 @@ export default function AuditorWorkbenchPage() {
                   </ul>
                 </div>
 
-                {/* Verdict Section */}
                 <div className="mt-6 border-t-2 border-neutral-200 pt-5">
                   {selectedAlert.verdict ? (
                     <div
@@ -775,12 +793,12 @@ export default function AuditorWorkbenchPage() {
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <p className="flex items-center gap-2 text-sm font-extrabold text-[#111111]">
+                        <p className="flex items-center gap-2 text-sm font-extrabold text-[#0C2641]">
                           <Lock className="h-4 w-4" />
                           {verdictLabel(selectedAlert.verdict.action)}
                         </p>
                         <span className="text-xs font-bold text-neutral-700">
-                          {selectedAlert.verdict.sealed_at}
+                          {localizeDigits(selectedAlert.verdict.sealed_at, lang)}
                         </span>
                       </div>
                       <p className="mt-2 text-sm font-bold text-neutral-800">
@@ -792,7 +810,7 @@ export default function AuditorWorkbenchPage() {
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      <label className="block text-sm font-extrabold text-[#111111]">
+                      <label className="block text-sm font-extrabold text-[#0C2641]">
                         {t(
                           "ASC लेखा सुपरीवेक्षण निर्णय टिप्पणी",
                           "ASC Auditor Forensic Note"
@@ -806,7 +824,7 @@ export default function AuditorWorkbenchPage() {
                           "फैसलाको कारण यहाँ लेख्नुहोस् (अपरिवर्तनीय रूपमा SHA-256 सिल हुनेछ)...",
                           "Enter verdict justification (cryptographically sealed to audit log)..."
                         )}
-                        className="w-full rounded-xl border-2 border-neutral-400 bg-white p-3 text-sm font-semibold text-[#111111]"
+                        className="w-full rounded-xl border-2 border-[#1F3D61]/40 bg-white p-3 text-sm font-semibold text-[#0C2641]"
                       />
 
                       <div className="grid gap-2.5 sm:grid-cols-3">
@@ -814,7 +832,7 @@ export default function AuditorWorkbenchPage() {
                           type="button"
                           disabled={sealingVerdict}
                           onClick={() => handleSealVerdict("FREEZE_ACCOUNT")}
-                          className="rounded-xl border-2 border-[#111111] bg-[#991B1B] px-3 py-3 text-xs font-extrabold text-white transition hover:bg-[#7F1D1D] disabled:opacity-50"
+                          className="rounded-xl border-2 border-[#0C2641] bg-[#991B1B] px-3 py-3 text-xs font-extrabold text-white transition hover:bg-[#7F1D1D] disabled:opacity-50"
                         >
                           ⚠ {t("खाता रोक्का गर्नुहोस्", "Freeze Account")}
                         </button>
@@ -823,7 +841,7 @@ export default function AuditorWorkbenchPage() {
                           type="button"
                           disabled={sealingVerdict}
                           onClick={() => handleSealVerdict("ESCALATE_NCRA")}
-                          className="rounded-xl border-2 border-[#B45309] bg-[#FFFBEB] px-3 py-3 text-xs font-extrabold text-[#78350F] transition hover:bg-amber-100 disabled:opacity-50"
+                          className="rounded-xl border-2 border-[#C09840] bg-[#FDF8EC] px-3 py-3 text-xs font-extrabold text-[#0C2641] transition hover:bg-[#F5E6C4] disabled:opacity-50"
                         >
                           ▲ {t("NCRA मा पठाउनुहोस्", "Escalate to NCRA")}
                         </button>
@@ -845,19 +863,14 @@ export default function AuditorWorkbenchPage() {
           </div>
         )}
 
-        {/* ============================================================
-            TAB 2: INTERACTIVE REACT FLOW COLLUSION GRAPH
-            ============================================================ */}
+        {/* TAB 2: INTERACTIVE REACT FLOW COLLUSION GRAPH */}
         {activeTab === "graph" && (
           <CollusionGraph externalGraph={externalGraph} />
         )}
 
-        {/* ============================================================
-            TAB 3: LIVE ROGUE DBA TAMPER SIMULATOR
-            ============================================================ */}
+        {/* TAB 3: LIVE ROGUE DBA TAMPER SIMULATOR */}
         {activeTab === "tamper" && (
           <div className="space-y-6">
-            {/* CONTROL PANEL */}
             <div
               className={`rounded-3xl border-2 p-6 shadow-xs ${
                 tamperActive
@@ -891,7 +904,7 @@ export default function AuditorWorkbenchPage() {
                     <p className="mt-1 text-sm font-bold text-neutral-800">
                       {tamperActive
                         ? t(
-                            "Seq #412 (2026-12-24) मा सिधै डाटाबेस परिवर्तन गरिएको भेटियो — यसपछिका सबै ब्लक (Seq #413, #414) स्वतः अमान्य भए।",
+                            "Seq #४१२ (२०२६-१२-२४) मा सिधै डाटाबेस परिवर्तन गरिएको भेटियो — यसपछिका सबै ब्लक (Seq #४१३, #४१४) स्वतः अमान्य भए।",
                             "Direct database alteration pinpointed at Seq #412 (2026-12-24). Every subsequent block (Seq #413, #414) immediately failed chain verification."
                           )
                         : t(
@@ -907,7 +920,7 @@ export default function AuditorWorkbenchPage() {
                     type="button"
                     disabled={tamperLoading || tamperActive}
                     onClick={handleSimulateDbaTamper}
-                    className="flex items-center gap-2 rounded-xl border-2 border-[#111111] bg-[#991B1B] px-5 py-3 text-sm font-extrabold text-white transition hover:bg-[#7F1D1D] disabled:opacity-45"
+                    className="flex items-center gap-2 rounded-xl border-2 border-[#0C2641] bg-[#991B1B] px-5 py-3 text-sm font-extrabold text-white transition hover:bg-[#7F1D1D] disabled:opacity-45"
                   >
                     <Terminal className="h-4 w-4" />
                     {t(
@@ -920,7 +933,7 @@ export default function AuditorWorkbenchPage() {
                     type="button"
                     disabled={tamperLoading}
                     onClick={handleResetTamper}
-                    className="flex items-center gap-2 rounded-xl border-2 border-[#111111] bg-white px-4 py-3 text-sm font-extrabold text-[#111111] transition hover:bg-neutral-100 disabled:opacity-50"
+                    className="flex items-center gap-2 rounded-xl border-2 border-[#0C2641] bg-white px-4 py-3 text-sm font-extrabold text-[#0C2641] transition hover:bg-[#EEF3F9] disabled:opacity-50"
                   >
                     <RotateCcw className="h-4 w-4" />
                     {t("१-क्लिक रिसेट", "1-Click Reset Demo")}
@@ -929,8 +942,8 @@ export default function AuditorWorkbenchPage() {
               </div>
 
               {sqlLog && (
-                <div className="mt-4 rounded-2xl border-2 border-[#111111] bg-[#111111] p-4 font-mono text-xs font-bold text-red-300">
-                  <p className="text-[10px] tracking-wider text-neutral-400 uppercase">
+                <div className="mt-4 rounded-2xl border-2 border-[#C09840] bg-[#0C2641] p-4 font-mono text-xs font-bold text-red-300">
+                  <p className="text-[10px] tracking-wider text-[#E5D3A3] uppercase">
                     Simulated Rogue SQL Attack Executed:
                   </p>
                   <p className="mt-1 break-all">{sqlLog}</p>
@@ -938,10 +951,9 @@ export default function AuditorWorkbenchPage() {
               )}
             </div>
 
-            {/* HASH-CHAINED LEDGER BLOCK INSPECTOR TABLE */}
-            <div className="overflow-hidden rounded-3xl border-2 border-neutral-300 bg-white shadow-xs">
-              <div className="border-b-2 border-neutral-200 bg-[#FAFAF8] px-5 py-4">
-                <h3 className="text-base font-extrabold text-[#111111]">
+            <div className="overflow-hidden rounded-3xl border-2 border-[#1F3D61]/30 bg-white shadow-xs">
+              <div className="border-b-2 border-[#1F3D61]/20 bg-[#EEF3F9] px-5 py-4">
+                <h3 className="text-base font-extrabold text-[#0C2641]">
                   {t(
                     "अपरिवर्तनीय ह्यास-चेन लेजर ब्लक जाँच (SHA-256)",
                     "Append-Only SHA-256 Hash-Chain Verification Log"
@@ -951,12 +963,16 @@ export default function AuditorWorkbenchPage() {
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b-2 border-neutral-300 bg-[#FAFAF8] text-xs font-extrabold text-[#111111] uppercase">
+                  <thead className="border-b-2 border-[#1F3D61] bg-[#F8FAFC] text-xs font-extrabold text-[#0C2641] uppercase">
                     <tr>
                       <th className="px-4 py-3">Seq #</th>
-                      <th className="px-4 py-3">{t("मिति / सदस्य", "Date / Member")}</th>
+                      <th className="px-4 py-3">
+                        {t("मिति / सदस्य", "Date / Member")}
+                      </th>
                       <th className="px-4 py-3">{t("सिल रकम", "Sealed Amount")}</th>
-                      <th className="px-4 py-3">{t("हालको DB रकम", "Live DB Amount")}</th>
+                      <th className="px-4 py-3">
+                        {t("हालको DB रकम", "Live DB Amount")}
+                      </th>
                       <th className="px-4 py-3">Stored vs Recomputed SHA-256</th>
                       <th className="px-4 py-3">{t("स्थिति", "Status")}</th>
                     </tr>
@@ -972,31 +988,32 @@ export default function AuditorWorkbenchPage() {
                             isDirect
                               ? "bg-[#FEF2F2]"
                               : !isClean
-                              ? "bg-[#FFFBEB]"
+                              ? "bg-[#FDF8EC]"
                               : "bg-white"
                           }
                         >
-                          <td className="px-4 py-3.5 font-mono text-sm font-extrabold text-[#111111]">
-                            #{b.seq_no}
+                          <td className="px-4 py-3.5 font-mono text-sm font-extrabold text-[#0C2641]">
+                            #{localizeDigits(b.seq_no, lang)}
                           </td>
                           <td className="px-4 py-3.5">
-                            <p className="font-mono text-xs font-extrabold text-[#111111]">
-                              {b.tx_id} ({b.member_id})
+                            <p className="font-mono text-xs font-extrabold text-[#0C2641]">
+                              {localizeDigits(b.tx_id, lang)} (
+                              {localizeDigits(b.member_id, lang)})
                             </p>
                             <p className="text-xs font-semibold text-neutral-700">
-                              {b.batch_date}
+                              {localizeDigits(b.batch_date, lang)}
                             </p>
                           </td>
                           <td className="px-4 py-3.5 font-extrabold text-[#14532D]">
-                            {formatNPR(b.recorded_amount_paisa)}
+                            {formatNPR(b.recorded_amount_paisa, lang)}
                           </td>
                           <td
                             className={`px-4 py-3.5 font-extrabold ${
-                              isDirect ? "text-[#991B1B]" : "text-[#111111]"
+                              isDirect ? "text-[#991B1B]" : "text-[#0C2641]"
                             }`}
                           >
                             {isDirect ? "⚠ " : ""}
-                            {formatNPR(b.actual_db_amount_paisa)}
+                            {formatNPR(b.actual_db_amount_paisa, lang)}
                           </td>
                           <td className="px-4 py-3.5 font-mono text-[11px]">
                             <p className="font-bold text-neutral-700">
@@ -1022,8 +1039,8 @@ export default function AuditorWorkbenchPage() {
                                 TAMPERED
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 rounded-full border-2 border-[#B45309] bg-[#FFFBEB] px-2.5 py-1 text-xs font-extrabold text-[#78350F]">
-                                <AlertTriangle className="h-3.5 w-3.5" />
+                              <span className="inline-flex items-center gap-1 rounded-full border-2 border-[#C09840] bg-[#FDF8EC] px-2.5 py-1 text-xs font-extrabold text-[#0C2641]">
+                                <AlertTriangle className="h-3.5 w-3.5 text-[#C09840]" />
                                 CHAIN BROKEN
                               </span>
                             )}

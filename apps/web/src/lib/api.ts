@@ -1,12 +1,13 @@
 export type UserRole =
-  | "TELLER"
-  | "MANAGER"
-  | "ASC_AUDITOR"
   | "DEPOSITOR"
+  | "MANAGER"
+  | "TELLER"
+  | "ASC_AUDITOR"
   | "AAMA_ADMIN";
 
 export interface AuthSession {
   token: string;
+  member_id?: string;
   role: UserRole;
   coop_id: string;
   coop_slug: string;
@@ -35,29 +36,71 @@ export interface ApiResult<T> {
   flaggedFields?: FlaggedField[];
 }
 
+const AUTH_STORAGE_KEY = "sahakarishield_auth_v1";
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
-const AUTH_STORAGE_KEY = "sahakarishield_auth";
+const NEPALI_DIGITS = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"];
 
-export function formatNPR(paisa: number): string {
-  const isNegative = paisa < 0;
-  const absPaisa = Math.abs(Math.round(paisa));
-  const rupees = Math.floor(absPaisa / 100);
-  const remPaisa = absPaisa % 100;
+/**
+ * Converts ASCII digits 0–9 to Nepali Devanagari digits ०–९ when lang === "ne".
+ */
+export function localizeDigits(
+  value: string | number,
+  lang: "ne" | "en" = "en"
+): string {
+  const str = String(value);
+  if (lang !== "ne") return str;
+  return str.replace(/[0-9]/g, (d) => NEPALI_DIGITS[Number(d)]);
+}
 
-  const rupeeStr = rupees.toString();
-  let formattedRupees = rupeeStr;
+/**
+ * Exact string-to-integer-paisa parser (zero JS floating-point drift).
+ * Example: "19.99" -> 1999, "25000.5" -> 2500050.
+ */
+export function nprToPaisa(input: string | number): number {
+  const raw = String(input ?? "")
+    .replace(/,/g, "")
+    .trim();
+  if (!raw || raw.startsWith("-")) return 0;
+  const match = raw.match(/^(\d+)(?:\.(\d*))?$/);
+  if (!match) return 0;
+  const whole = parseInt(match[1], 10) || 0;
+  const fracStr = match[2] || "";
+  const twoDigits = parseInt(fracStr.slice(0, 2).padEnd(2, "0"), 10) || 0;
+  const roundUp =
+    fracStr.length > 2 && parseInt(fracStr[2], 10) >= 5 ? 1 : 0;
+  return whole * 100 + twoDigits + roundUp;
+}
 
-  if (rupeeStr.length > 3) {
-    const lastThree = rupeeStr.slice(-3);
-    const rest = rupeeStr.slice(0, -3);
-    const groupedRest = rest.replace(/\B(?=(\d{2})+(?!\d))/g, ",");
-    formattedRupees = `${groupedRest},${lastThree}`;
+/**
+ * Formats integer paisa with exact South Asian / Nepali comma grouping.
+ * - lang="en": "NPR 1,00,000.00"
+ * - lang="ne": "रु. १,००,०००.००"
+ */
+export function formatNPR(
+  paisa: number,
+  lang: "ne" | "en" = "en"
+): string {
+  const safe = Number.isFinite(paisa) ? Math.round(paisa) : 0;
+  const isNeg = safe < 0;
+  const abs = Math.abs(safe);
+  const wholeStr = String(Math.floor(abs / 100));
+  const fracStr = String(abs % 100).padStart(2, "0");
+
+  let grouped = wholeStr;
+  if (wholeStr.length > 3) {
+    const last3 = wholeStr.slice(-3);
+    const rest = wholeStr.slice(0, -3);
+    grouped = rest.replace(/\B(?=(\d{2})+(?!\d))/g, ",") + "," + last3;
   }
 
-  const paisaStr = remPaisa.toString().padStart(2, "0");
-  return `${isNegative ? "-" : ""}NPR ${formattedRupees}.${paisaStr}`;
+  const formattedNum = `${grouped}.${fracStr}`;
+  const sign = isNeg ? "-" : "";
+  if (lang === "ne") {
+    return `${sign}रु. ${localizeDigits(formattedNum, "ne")}`;
+  }
+  return `${sign}NPR ${formattedNum}`;
 }
 
 export function getAuth(): AuthSession | null {
@@ -82,72 +125,73 @@ export function clearAuth(): void {
   window.dispatchEvent(new Event("sahakarishield-auth-change"));
 }
 
-export async function apiFetch<T = unknown>(
-  endpoint: string,
+export async function apiFetch<T>(
+  path: string,
   options: RequestInit = {}
 ): Promise<ApiResult<T>> {
-  const session = getAuth();
+  const auth = getAuth();
   const headers = new Headers(options.headers || {});
 
   if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-
-  if (session?.token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${session.token}`);
+  if (auth?.token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${auth.token}`);
   }
 
-  const url = endpoint.startsWith("http")
-    ? endpoint
-    : `${API_BASE}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
-
   try {
-    const res = await fetch(url, { ...options, headers });
-    const contentType = res.headers.get("content-type") || "";
-    const payload = contentType.includes("application/json")
-      ? await res.json()
-      : await res.text();
+    const res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+    });
 
-    // Parse Tier-1 EMMA 422 Statutory Hard Blocks cleanly
-    if (res.status === 422 && typeof payload === "object" && payload !== null) {
-      const detail = (payload as Record<string, unknown>).detail ?? payload;
-      const flaggedFields =
-        (detail as Record<string, unknown>).flagged_fields ??
-        (payload as Record<string, unknown>).flagged_fields ??
-        [];
+    const contentType = res.headers.get("content-type") || "";
+    const body = contentType.includes("application/json")
+      ? await res.json().catch(() => null)
+      : null;
+
+    if (res.status === 422 && body) {
+      const flagged = Array.isArray(body.flagged_fields)
+        ? (body.flagged_fields as FlaggedField[])
+        : Array.isArray(body.detail?.flagged_fields)
+        ? (body.detail.flagged_fields as FlaggedField[])
+        : undefined;
 
       return {
         ok: false,
         status: 422,
-        isHardBlock: true,
-        flaggedFields: Array.isArray(flaggedFields)
-          ? (flaggedFields as FlaggedField[])
-          : [],
+        isHardBlock: Boolean(flagged && flagged.length > 0),
+        flaggedFields: flagged,
         error:
-          ((detail as Record<string, unknown>).message as string) ||
-          "Transaction blocked by Nepal statutory compliance rules.",
+          body.message ||
+          body.detail?.message ||
+          (typeof body.detail === "string"
+            ? body.detail
+            : "Validation blocked by EMMA Statutory Gate."),
       };
     }
 
     if (!res.ok) {
-      const msg =
-        typeof payload === "object" && payload !== null
-          ? ((payload as Record<string, unknown>).detail as string) ||
-            ((payload as Record<string, unknown>).message as string) ||
-            `Request failed (${res.status})`
-          : String(payload || `Request failed (${res.status})`);
-      return { ok: false, status: res.status, error: msg };
+      return {
+        ok: false,
+        status: res.status,
+        error:
+          body?.message ||
+          (typeof body?.detail === "string" ? body.detail : undefined) ||
+          `Request failed with status ${res.status}`,
+      };
     }
 
-    return { ok: true, status: res.status, data: payload as T };
-  } catch (err) {
+    return {
+      ok: true,
+      status: res.status,
+      data: body as T,
+    };
+  } catch {
     return {
       ok: false,
       status: 0,
-      error:
-        err instanceof Error
-          ? err.message
-          : "Network error: Backend API unreachable.",
+      error: "Backend API unreachable — running in offline demo mode.",
     };
   }
 }
