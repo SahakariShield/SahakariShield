@@ -4,8 +4,6 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import require_roles
-from app.core.db import get_db
 from app.asc.service import (
     build_collusion_graph,
     get_alert_queue,
@@ -13,6 +11,8 @@ from app.asc.service import (
     get_weekly_digest,
     sign_and_seal_verdict,
 )
+from app.core.auth import require_roles
+from app.core.db import get_db
 
 router = APIRouter(prefix="/asc", tags=["ASC auditor"])
 ASC_ROLES = ["ASC_AUDITOR", "AAMA_ADMIN"]
@@ -64,6 +64,6 @@ async def verdict(
     user: dict = Depends(require_roles(ASC_ROLES)),
     db: AsyncSession = Depends(get_db),
 ):
-    return await sign_and_seal_verdict(
-        alert_id, payload.model_dump(), user, db
-    )
+    result = await sign_and_seal_verdict(alert_id, payload.model_dump(), user, db)
+    await db.commit()
+    return result

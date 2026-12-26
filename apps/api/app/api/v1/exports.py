@@ -12,7 +12,7 @@ from app.exports.regulatory_packs import SUPPORTED_PORTALS, build_regulatory_pac
 from app.models import Cooperative, Loan, Member, MerkleAnchor
 
 router = APIRouter(prefix="/exports", tags=["exports"])
-EXPORT_ROLES = ["MANAGER", "ASC_AUDITOR", "AAMA_ADMIN"]
+EXPORT_ROLES = ["MANAGER"]
 
 
 @router.get("/whitepaper.pdf")

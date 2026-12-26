@@ -14,6 +14,9 @@ class OrganizationCreate(BaseModel):
     slug: str = Field(min_length=3, max_length=50, pattern=r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
     display_name: str = Field(min_length=2, max_length=200)
     tenant_type: str
+    reg_no: str | None = Field(default=None, min_length=1, max_length=100)
+    name_ne: str | None = Field(default=None, max_length=255)
+    primary_capital_paisa: int = Field(default=0, ge=0, strict=True)
     settings: dict = Field(default_factory=dict)
 
 class SettingsUpdate(BaseModel):
@@ -27,8 +30,18 @@ def require_platform_admin(provided: str | None):
 @router.post("/organizations", status_code=201)
 async def create_organization(payload: OrganizationCreate, x_platform_admin_key: str | None = Header(default=None)):
     require_platform_admin(x_platform_admin_key)
+    if not payload.reg_no:
+        raise HTTPException(422, "reg_no is required for cooperative registration")
     try:
-        return await provision_organization(payload.slug, payload.display_name, payload.tenant_type, payload.settings)
+        return await provision_organization(
+            payload.slug,
+            payload.display_name,
+            payload.tenant_type,
+            payload.settings,
+            name_ne=payload.name_ne,
+            reg_no=payload.reg_no,
+            primary_capital_paisa=payload.primary_capital_paisa,
+        )
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     except Exception as exc:

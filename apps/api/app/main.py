@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import auth, transactions, asc, member, recon, exports, organizations
+from app.api.v1 import auth, transactions, asc, member, recon, exports, organizations, audit
 from app.core.db import dispose_db
 from app.core.tenant_db import initialize_core_database
 
@@ -39,6 +39,7 @@ for router in (
     recon.router,
     exports.router,
     organizations.router,
+    audit.router,
 ):
     app.include_router(router, prefix="/api/v1")
 

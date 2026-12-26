@@ -1,9 +1,10 @@
 """Niural Ed25519 payroll-proof verification and replay protection."""
+
 import base64
 import binascii
 import hashlib
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -12,7 +13,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.rls import set_tenant_context
@@ -48,8 +49,14 @@ async def verify_niural_proof(
         "issued_at",
         "signature",
     }
-    if set(proof) != required:
-        raise HTTPException(422, detail={"message": "Invalid proof fields", "required": sorted(required)})
+    supplied_fields = set(proof)
+    if supplied_fields not in {frozenset(required), frozenset(required | {"employer_name"})}:
+        raise HTTPException(
+            422, detail={"message": "Invalid proof fields", "required": sorted(required | {"employer_name"})}
+        )
+    employer_name = proof.get("employer_name", "")
+    if not isinstance(employer_name, str) or len(employer_name) > 255:
+        raise HTTPException(422, "employer_name must be text of at most 255 characters")
     if proof["issuer"] != "Niural":
         raise HTTPException(422, "Payroll proof issuer must be Niural")
     try:
@@ -64,11 +71,15 @@ async def verify_niural_proof(
         raise HTTPException(422, "gross_income_paisa must be a positive integer")
     if period_end < period_start:
         raise HTTPException(422, "Payroll period end precedes its start")
-    if not isinstance(proof["proof_id"], str) or not proof["proof_id"] or len(proof["proof_id"]) > 160:
+    if (
+        not isinstance(proof["proof_id"], str)
+        or not proof["proof_id"]
+        or len(proof["proof_id"]) > 160
+    ):
         raise HTTPException(422, "proof_id must be a non-empty string of at most 160 characters")
     if proof_member_id != member_id:
         raise HTTPException(403, "Payroll proof belongs to a different member")
-    if issued_at.tzinfo is None or issued_at > datetime.now(timezone.utc) + timedelta(minutes=5):
+    if issued_at.tzinfo is None or issued_at > datetime.now(UTC) + timedelta(minutes=5):
         raise HTTPException(422, "Payroll proof issued_at must be a valid UTC timestamp")
     signature_text = proof["signature"]
     if not isinstance(signature_text, str):
@@ -83,32 +94,28 @@ async def verify_niural_proof(
         raise HTTPException(422, "Payroll proof signature is invalid")
 
     await set_tenant_context(db, user["coop_id"])
-    existing = (
-        await db.execute(
-            select(PayrollVerification.verification_id).where(
-                PayrollVerification.coop_id == user["coop_id"],
-                PayrollVerification.niural_proof_id == proof["proof_id"],
-            )
-        )
-    ).scalar_one_or_none()
-    if existing:
-        raise HTTPException(409, "Payroll proof has already been imported")
     proof_hash = hashlib.sha256(signed_bytes + b"." + signature).hexdigest()
-    record = PayrollVerification(
-        coop_id=user["coop_id"],
-        member_id=member_id,
-        niural_proof_id=proof["proof_id"],
-        proof_sha256=proof_hash,
-        period_start=period_start,
-        period_end=period_end,
-        gross_income_paisa=income,
+    verification_id = await db.scalar(
+        insert(PayrollVerification)
+        .values(
+            coop_id=user["coop_id"],
+            member_id=member_id,
+            niural_proof_id=proof["proof_id"],
+            employer_name=employer_name,
+            proof_sha256=proof_hash,
+            period_start=period_start,
+            period_end=period_end,
+            gross_income_paisa=income,
+        )
+        .on_conflict_do_nothing(constraint="uq_payroll_coop_proof")
+        .returning(PayrollVerification.verification_id)
     )
-    db.add(record)
-    await db.flush()
+    if verification_id is None:
+        raise HTTPException(409, "Payroll proof has already been imported")
     return {
         "verified": True,
-        "verification_id": str(record.verification_id),
-        "proof_id": record.niural_proof_id,
+        "verification_id": str(verification_id),
+        "proof_id": proof["proof_id"],
         "proof_sha256": proof_hash,
         "member_id": str(member_id),
     }

@@ -106,12 +106,23 @@ async def dispose_tenant_engines():
         await engine.dispose()
     _tenant_engines.clear()
 
-async def provision_organization(slug: str, display_name: str, tenant_type: str, settings: dict | None = None):
+async def provision_organization(
+    slug: str,
+    display_name: str,
+    tenant_type: str,
+    settings: dict | None = None,
+    *,
+    name_ne: str | None = None,
+    reg_no: str | None = None,
+    primary_capital_paisa: int = 0,
+):
     """Create a dedicated database, migrate it, and register it as active."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,48}[a-z0-9]", slug):
         raise ValueError("slug must be 3-50 lowercase letters, digits or hyphens")
     if tenant_type not in {"SACCOS", "AAMA_SAMUHA"}:
         raise ValueError("Unsupported tenant type")
+    if tenant_type == "SACCOS" and primary_capital_paisa <= 0:
+        raise ValueError("SACCOS primary_capital_paisa must be greater than zero")
 
     core = create_async_engine(CORE_DATABASE_URL)
     try:
@@ -142,9 +153,20 @@ async def provision_organization(slug: str, display_name: str, tenant_type: str,
             async with tenant_engine.begin() as conn:
                 await conn.execute(text("SELECT set_config('app.current_tenant_id', :id, true)"), {"id": str(org_id)})
                 await conn.execute(text("""
-                    INSERT INTO cooperatives (coop_id, name, tenant_type)
-                    VALUES (:id, :name, :kind)
-                """), {"id": org_id, "name": display_name, "kind": tenant_type})
+                    INSERT INTO cooperatives
+                      (coop_id, name, tenant_type, slug, name_en, name_ne, reg_no, primary_capital_paisa)
+                    VALUES
+                      (:id, :name, :kind, :slug, :name_en, :name_ne, :reg_no, :capital)
+                """), {
+                    "id": org_id,
+                    "name": display_name,
+                    "kind": tenant_type,
+                    "slug": slug,
+                    "name_en": display_name,
+                    "name_ne": name_ne or display_name,
+                    "reg_no": reg_no or f"PENDING-{org_id.hex[:20].upper()}",
+                    "capital": primary_capital_paisa,
+                })
         finally:
             await tenant_engine.dispose()
 

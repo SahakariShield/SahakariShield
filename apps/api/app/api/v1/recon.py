@@ -6,7 +6,7 @@ from app.core.rls import set_tenant_context
 from app.ledger.recon import parse_bank_csv,reconcile_rows
 router=APIRouter(prefix="/recon",tags=["bank reconciliation"])
 @router.post("/upload-csv")
-async def upload(file:UploadFile=File(...),user:dict=Depends(require_roles(["MANAGER","AAMA_ADMIN"])),db:AsyncSession=Depends(get_db)):
+async def upload(file:UploadFile=File(...),user:dict=Depends(require_roles(["MANAGER"])),db:AsyncSession=Depends(get_db)):
  if not file.filename or not file.filename.lower().endswith(".csv"): raise HTTPException(415,"Upload a CSV file")
  content=await file.read(10*1024*1024+1)
  if len(content)>10*1024*1024: raise HTTPException(413,"CSV exceeds 10 MB")

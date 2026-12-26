@@ -10,8 +10,10 @@ import os
 import random
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from uuid import uuid4
 
-from sqlalchemy import select
+import rfc8785
+from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -59,6 +61,10 @@ async def seed() -> None:
                 patan = Cooperative(
                     name="Patan Samudayik SACCOS",
                     tenant_type="SACCOS",
+                    slug="patan-saccos",
+                    name_en="Patan Samudayik SACCOS",
+                    name_ne="पाटन सामुदायिक बचत तथा ऋण सहकारी",
+                    reg_no="DEMO-PATAN-001",
                     primary_capital_paisa=25_000_000_000,
                 )
                 db.add(patan)
@@ -75,19 +81,23 @@ async def seed() -> None:
                 aama = Cooperative(
                     name="Patan Ward-12 Aama Samuha",
                     tenant_type="AAMA_SAMUHA",
+                    slug="patan-aama-12",
+                    name_en="Patan Ward-12 Aama Samuha",
+                    name_ne="पाटन वडा-१२ आमा समूह",
+                    reg_no="DEMO-AAMA-012",
                     primary_capital_paisa=0,
                 )
                 db.add(aama)
                 await db.flush()
 
             accounts = [
-                ("manager@patan.demo", "MANAGER", patan.coop_id),
-                ("teller@patan.demo", "TELLER", patan.coop_id),
-                ("auditor@patan.demo", "ASC_AUDITOR", patan.coop_id),
-                ("sita@patan.demo", "DEPOSITOR", patan.coop_id),
-                ("admin@aama.demo", "AAMA_ADMIN", aama.coop_id),
+                ("manager@patan.demo", "MANAGER", patan.coop_id, "9811110001"),
+                ("teller@patan.demo", "TELLER", patan.coop_id, "9811110002"),
+                ("auditor@patan.demo", "ASC_AUDITOR", patan.coop_id, "9811110003"),
+                ("sita@patan.demo", "DEPOSITOR", patan.coop_id, "9800000042"),
+                ("admin@aama.demo", "AAMA_ADMIN", aama.coop_id, "9711110001"),
             ]
-            for email, role, coop_id in accounts:
+            for email, role, coop_id, phone in accounts:
                 existing = (
                     await db.execute(
                         select(User).where(
@@ -102,9 +112,12 @@ async def seed() -> None:
                             coop_id=coop_id,
                             role=role,
                             email=email,
+                            phone=phone,
                             password_hash=hash_password(DEMO_PASSWORD),
                         )
                     )
+                else:
+                    existing.phone = phone
             await db.flush()
 
             members = (
@@ -121,6 +134,11 @@ async def seed() -> None:
                             "Sita Tamang" if index == 42
                             else f"Demo Member {index:04d}"
                         ),
+                        full_name_en=(
+                            "Sita Tamang" if index == 42
+                            else f"Demo Member {index:04d}"
+                        ),
+                        phone=f"980000{index:04d}",
                         joined_at=now - timedelta(
                             days=540 if index == 42 else random.randint(60, 1800)
                         ),
@@ -139,6 +157,12 @@ async def seed() -> None:
                 db.add_all(members)
                 await db.flush()
 
+            for index, member in enumerate(members, start=1):
+                if not member.phone:
+                    member.phone = f"980000{index:04d}"
+                if not member.full_name_en:
+                    member.full_name_en = member.full_name
+
             sita = next(
                 (member for member in members if member.full_name == "Sita Tamang"),
                 None,
@@ -156,6 +180,14 @@ async def seed() -> None:
                 ).scalar_one_or_none()
                 if depositor:
                     depositor.member_id = sita.member_id
+                    depositor.phone = sita.phone or "9800000042"
+
+            patan.total_deposits_paisa = sum(
+                int(member.regular_savings_paisa) for member in members
+            )
+            # Seeded demo reserves are fully liquid, so the statutory 15% floor
+            # is met without creating a misleading liquidity breach at startup.
+            patan.liquid_reserve_paisa = patan.total_deposits_paisa
 
             has_loan = (
                 await db.execute(
@@ -212,6 +244,17 @@ async def seed() -> None:
                         )
                     )
 
+            loan_totals = (
+                await db.execute(
+                    select(Loan.borrower_id, func.coalesce(func.sum(Loan.principal_paisa), 0))
+                    .where(Loan.coop_id == patan.coop_id)
+                    .group_by(Loan.borrower_id)
+                )
+            ).all()
+            debt_by_member = {borrower_id: int(total) for borrower_id, total in loan_totals}
+            for member in members:
+                member.active_debt_paisa = debt_by_member.get(member.member_id, 0)
+
             ledger_exists = (
                 await db.execute(
                     select(LedgerEntry.ledger_id)
@@ -240,18 +283,43 @@ async def seed() -> None:
                 for index in range(50):
                     business_date = date(2026, 12, 1) + timedelta(days=index % 24)
                     amount = (1250 + index * 125) * 100
-                    previous_hash = (
-                        hashlib.sha256(b"SAHAKARISHIELD-DEMO-GENESIS").hexdigest()
-                        if last_hash is None
-                        else last_hash
-                    )
-                    material = (
-                        f"{previous_hash}|{index + 1}|{business_date.isoformat()}|"
-                        f"{amount}|BANK_TRANSFER"
-                    ).encode()
-                    last_hash = hashlib.sha256(material).hexdigest()
+                    members[index].regular_savings_paisa += amount
+                    patan.total_deposits_paisa += amount
+                    patan.liquid_reserve_paisa += amount
+                    ledger_id = uuid4()
+                    transaction_id = f"TX-DEMO-{index + 1:04d}"
+                    reference_no = f"DEMO-BANK-{index + 1:04d}"
+                    purpose = "Synthetic demo bank deposit"
+                    payload_json = {
+                        "demo_bank_ref": f"BNK_DEMO_{index + 1:03d}",
+                        "demo_only": True,
+                    }
+                    material = {
+                        "ledger_id": str(ledger_id),
+                        "coop_id": str(patan.coop_id),
+                        "seq_no": index + 1,
+                        "business_date": business_date.isoformat(),
+                        "entry_type": "DEPOSIT",
+                        "channel": "BANK_TRANSFER",
+                        "member_id": str(members[index].member_id),
+                        "amount_paisa": amount,
+                        "transaction_id": transaction_id,
+                        "reference_no": reference_no,
+                        "purpose": purpose,
+                        "guarantor_role": "NONE",
+                        "guarantor_member_id": None,
+                        "interest_spread_pct": None,
+                        "tenure_months": None,
+                        "collateral_type": "NONE",
+                        "maker_user_id": str(maker.user_id),
+                        "checker_user_id": str(checker.user_id),
+                        "payload_json": payload_json,
+                        "prev_hash": last_hash,
+                    }
+                    last_hash = hashlib.sha256(rfc8785.dumps(material)).hexdigest()
                     db.add(
                         LedgerEntry(
+                            ledger_id=ledger_id,
                             coop_id=patan.coop_id,
                             seq_no=index + 1,
                             business_date=business_date,
@@ -261,12 +329,17 @@ async def seed() -> None:
                             amount_paisa=amount,
                             maker_user_id=maker.user_id,
                             checker_user_id=checker.user_id,
-                            payload_json={
-                                "demo_bank_ref": f"BNK_DEMO_{index + 1:03d}",
-                                "demo_only": True,
-                            },
-                            prev_hash=previous_hash,
+                            payload_json=payload_json,
+                            prev_hash=material["prev_hash"],
                             entry_hash=last_hash,
+                            transaction_id=transaction_id,
+                            reference_no=reference_no,
+                            purpose=purpose,
+                            guarantor_role="NONE",
+                            guarantor_member_id=None,
+                            interest_spread_pct=None,
+                            tenure_months=None,
+                            collateral_type="NONE",
                         )
                     )
 
@@ -356,6 +429,8 @@ async def seed() -> None:
                         Member(
                             coop_id=aama.coop_id,
                             full_name=f"Aama Samuha Member {index:02d}",
+                            full_name_en=f"Aama Samuha Member {index:02d}",
+                            phone=f"970000{index:04d}",
                             joined_at=datetime.now(timezone.utc)
                             - timedelta(days=365 - index),
                             household_id=f"AAMA-HH-{index:02d}",
@@ -364,6 +439,12 @@ async def seed() -> None:
                         for index in range(1, 26)
                     ]
                 )
+            else:
+                for index, member in enumerate(aama_members, start=1):
+                    if not member.phone:
+                        member.phone = f"970000{index:04d}"
+                    if not member.full_name_en:
+                        member.full_name_en = member.full_name
 
             print(
                 "Seeded Patan SACCOS: 200 members, 450 normal + 16 attack loans."

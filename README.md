@@ -176,11 +176,11 @@ All benchmarks run on a deterministic seeded synthetic dataset (**200-member SAC
 
 The current API branch includes organization-isolated PostgreSQL provisioning, role-based authentication, deterministic transaction checks, hash-chained ledger writes, member exposure and credit indicators, Niural proof verification, bank CSV reconciliation, ASC alert/graph services, signed human verdicts, and a read-only pre-deadline review snapshot.
 
-The following README architecture items are **not yet implemented or production-wired**: daily signed Merkle anchoring and external RFC 3161 timestamping, scheduled IsolationForest anomaly scoring, the AI Audit Assistant/read-only MCP server, and the Next.js portals. The `apps/web` directory is currently a placeholder. Do not treat the synthetic demo seed or draft regulatory exports as a production compliance certification.
+The following README architecture items are **not yet implemented or production-wired**: external RFC 3161 timestamping, scheduled IsolationForest anomaly scoring, the AI Audit Assistant/read-only MCP server, and the Next.js portals. Daily Merkle roots, local hash-only anchors, optional Ed25519-signed anchors, and public receipt proofs are now implemented in the API. The `apps/web` directory remains a frontend integration target. Do not treat the synthetic demo seed or draft regulatory exports as a production compliance certification.
 
 ### Roadmap (beyond Hack-A-Week)
 
-* Daily Merkle anchoring with an independently verifiable RFC 3161 timestamp.
+* External RFC 3161 timestamp integration and independently verifiable timestamp-token publication.
 * Scheduled, explainable anomaly scoring and a read-only MCP server for auditors.
 * Next.js manager, auditor, and depositor portals.
 * Validated regulator schema adapters and pilot with a real cooperative.
@@ -228,6 +228,41 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
+### API Roles and Integration Configuration
+
+The tenant API enforces these role boundaries: `TELLER` can validate transactions;
+`MANAGER` can validate and commit transactions, reconcile bank statements, and use
+member and export endpoints; `ASC_AUDITOR` can inspect ASC alerts, graphs, digests,
+and sign verdicts; `DEPOSITOR` can use member endpoints; `AAMA_ADMIN` has tenant
+administration access. Platform organization/settings endpoints use
+`X-Platform-Admin-Key`, not a tenant JWT.
+
+Tenant requests use a tenant-scoped session and transaction-local PostgreSQL RLS
+context. In isolated mode, send `X-Organization-ID` with the registered tenant
+slug or UUID; the JWT cooperative must match that database's tenant. The shared
+database fallback is development-only.
+
+Set these secrets through the deployment secret manager before enabling the
+related features:
+
+* `JWT_SECRET_KEY`: required outside development.
+* `ASC_ED25519_PRIVATE_KEY`: unencrypted PEM Ed25519 private key used to sign
+  verdicts. The verdict, signer, tenant, and signature are sealed into the
+  append-only ledger.
+* `NIURAL_ED25519_PUBLIC_KEY`: PEM Ed25519 public key used to verify incoming
+  payroll proofs. The local proof contract signs the RFC 8785 canonical JSON
+  object containing `issuer`, `proof_id`, `member_id`, `period_start`,
+  `period_end`, `gross_income_paisa`, and `issued_at`; `signature` is base64
+  Ed25519 over that object. Proof IDs are replay-protected per tenant.
+
+The member endpoints provide Hamilton largest-remainder capital exposure with a
+ledger Merkle inclusion proof, an advisory repayment-and-tenure micro-credit
+indicator, and signed payroll-proof verification. `/api/v1/asc/weekly-digest`
+returns a rolling seven-day alert summary; outbound email or a scheduled delivery
+worker is not configured. The local payroll proof format and policy rules are
+integration contracts and must be confirmed with Niural and the compliance
+owners before production use.
+
 ### 5. Stop the Local Stack
 ```bash
 docker compose down
@@ -262,3 +297,36 @@ Built for **LOCUS 2027, the 23rd National Technological Festival (Hack-A-Week, p
 <div align="center">
   <sub><strong>SahakariShield</strong>: Trust you can verify.</sub>
 </div>
+
+
+## 🔌 Backend API Handoff (Frontend: `apps/web`)
+
+- API prefix: `/api/v1`; frontend base URL: `NEXT_PUBLIC_API_URL` (default `http://localhost:8000/api/v1`).
+- Money is integer paisa only. Monetary request fields use strict integers; PostgreSQL stores them as `BIGINT`. Do not send decimal NPR amounts.
+- Login supports phone-first credentials (10-digit Nepal mobile number) and legacy email login. Public registration is restricted to `DEPOSITOR`; staff roles must be provisioned by an administrator.
+- Organization provisioning creates a control-plane registry record and a separate PostgreSQL database per organization. Send `X-Organization-ID` to tenant-routed endpoints; never select a tenant from an untrusted body field.
+- Transaction validate and commit require `member_id`, `reference_no`, and `purpose`. Duplicate voucher references return HTTP 409. Statutory blocks return HTTP 422 with `error` and `flagged_fields[]`.
+- The Tier-1 gate enforces member ownership, NPR 5,00,000 cash cap, withdrawal balance checks under row lock, 15% single-obligor exposure, 6% loan interest spread, positive loan tenure, director/self-guarantor restrictions, and the post-transaction 15% liquidity floor.
+- The ledger uses a SHA-256 chain and the application database role has no UPDATE/DELETE permission on `ledger_entries`. Correct errors with compensating entries, never edits.
+
+### Audit and receipt endpoints
+
+| Method | Endpoint | Access |
+| :--- | :--- | :--- |
+| `POST` | `/audit/day-end-close` | MANAGER / AAMA_ADMIN |
+| `GET` | `/audit/verify` | ASC_AUDITOR / AAMA_ADMIN |
+| `GET` | `/verify/{leaf_hash}` | Public receipt proof (tenant routing header required) |
+| `POST` | `/demo/simulate-dba-tamper` | Development only; simulates detection without mutating ledger rows |
+| `POST` | `/demo/reset` | Development only |
+
+For production day-end signing, configure `LEDGER_ED25519_PRIVATE_KEY` as a PEM-encoded Ed25519 private key. Development mode may create a `LOCAL_HASH_ONLY` anchor; that is **not** an external timestamp or production signature.
+
+### Run locally
+
+```powershell
+docker compose up -d --build
+docker compose ps
+docker compose logs -f api
+```
+
+The API container applies Alembic migrations on startup. Migration `0003_statutory_gate` adds handoff fields, tenant-level unique indexes, loan tenure, payroll employer metadata, and ledger write restrictions. For a lean Docker build, `apps/api/.dockerignore` excludes the local virtual environment and test caches.
