@@ -7,3 +7,10 @@ venv/
 node_modules/
 dist/
 build/
+
+# Local configuration and generated signing secrets
+.env.*
+!.env.example
+!.env.*.example
+apps/api/keys/*_ed25519.pem
+apps/web/.env.local
