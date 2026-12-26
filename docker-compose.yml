@@ -32,6 +32,7 @@ services:
       MIGRATION_DATABASE_URL: postgresql+asyncpg://sahakari_admin:local_admin_password_change_me@db:5432/sahakarishield
       PYTHONPATH: /app
       APP_ENV: development
+      SAHAKARI_USE_DEMO_KEYS: "true"
     command:
       - sh
       - -c

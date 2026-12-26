@@ -570,7 +570,7 @@ export default function ManagerPage() {
       formData.append("file", csvFile);
     } else {
       const sampleCsv =
-        "date,bank_ref,narration,amount_paisa\n2026-12-24,NABIL-9921,Cash Deposit - Sita Tamang,2500000\n2026-12-24,NABIL-9922,Unrecorded Counter Withdrawal,45000000\n2026-12-25,NABIL-9930,Director Cash Sweep Off-Book,32000000\n";
+        "txn_date,bank_ref,direction,amount_npr\n2026-12-01,BNK_DEMO_001,CREDIT,1250.00\n2026-12-25,BNK_DEMO_UNMATCHED_DEBIT,DEBIT,1850000.00\n";
       const blob = new Blob([sampleCsv], { type: "text/csv" });
       formData.append("file", blob, "nabil_bank_patan_statement.csv");
     }

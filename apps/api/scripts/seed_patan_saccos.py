@@ -10,7 +10,7 @@ import os
 import random
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import rfc8785
 from sqlalchemy import func, select
@@ -29,15 +29,29 @@ from app.models import (
 )
 
 random.seed(42)
-DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "ChangeMe-Local-Demo-2026!")
+PATAN_COOP_ID = UUID("11111111-1111-4111-8111-111111111111")
+AAMA_COOP_ID = UUID("22222222-2222-4222-8222-222222222222")
+MANAGER_USER_ID = UUID("aaaa0001-0000-4000-8000-000000000001")
+TELLER_USER_ID = UUID("aaaa0002-0000-4000-8000-000000000002")
+AUDITOR_USER_ID = UUID("aaaa0003-0000-4000-8000-000000000003")
+SITA_USER_ID = UUID("aaaa0004-0000-4000-8000-000000000004")
+AAMA_USER_ID = UUID("aaaa0005-0000-4000-8000-000000000005")
+FEATURED_MEMBERS = {
+    2: ("Narayan Shrestha", "9851001122", 50_000_000, True),
+    14: ("Sita Tamang", "9841203040", 10_000_000, False),
+    21: ("Kamala Rai", "9841334455", 18_000_000, False),
+    31: ("Dipak Maharjan", "9841667788", 8_500_000, False),
+    37: ("Ram Bahadur Gurung", "9851223344", 24_000_000, False),
+    42: ("Hari Bahadur Thapa", "9841990011", 62_000_000, False),
+    88: ("Prakash Karki", "9851778899", 4_500_000, False),
+}
+DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "123456")
 ADMIN_DATABASE_URL = os.getenv("SEED_DATABASE_URL") or os.getenv("POSTGRES_ADMIN_URL")
 if not ADMIN_DATABASE_URL:
     raise RuntimeError("Set SEED_DATABASE_URL or POSTGRES_ADMIN_URL for the demo seed.")
-SEED_DATABASE_URL = str(
-    make_url(ADMIN_DATABASE_URL).set(
-        database=os.getenv("SEED_DATABASE_NAME", "sahakarishield")
-    )
-)
+SEED_DATABASE_URL = make_url(ADMIN_DATABASE_URL).set(
+    database=os.getenv("SEED_DATABASE_NAME", "sahakarishield")
+).render_as_string(hide_password=False)
 
 SEED_ENGINE = create_async_engine(SEED_DATABASE_URL, pool_pre_ping=True)
 SeedSessionLocal = async_sessionmaker(
@@ -59,13 +73,14 @@ async def seed() -> None:
             ).scalar_one_or_none()
             if not patan:
                 patan = Cooperative(
+                    coop_id=PATAN_COOP_ID,
                     name="Patan Samudayik SACCOS",
                     tenant_type="SACCOS",
                     slug="patan-saccos",
                     name_en="Patan Samudayik SACCOS",
                     name_ne="पाटन सामुदायिक बचत तथा ऋण सहकारी",
                     reg_no="DEMO-PATAN-001",
-                    primary_capital_paisa=25_000_000_000,
+                    primary_capital_paisa=2_500_000_000,
                 )
                 db.add(patan)
                 await db.flush()
@@ -79,6 +94,7 @@ async def seed() -> None:
             ).scalar_one_or_none()
             if not aama:
                 aama = Cooperative(
+                    coop_id=AAMA_COOP_ID,
                     name="Patan Ward-12 Aama Samuha",
                     tenant_type="AAMA_SAMUHA",
                     slug="patan-aama-12",
@@ -91,13 +107,13 @@ async def seed() -> None:
                 await db.flush()
 
             accounts = [
-                ("manager@patan.demo", "MANAGER", patan.coop_id, "9811110001"),
-                ("teller@patan.demo", "TELLER", patan.coop_id, "9811110002"),
-                ("auditor@patan.demo", "ASC_AUDITOR", patan.coop_id, "9811110003"),
-                ("sita@patan.demo", "DEPOSITOR", patan.coop_id, "9800000042"),
-                ("admin@aama.demo", "AAMA_ADMIN", aama.coop_id, "9711110001"),
+                (MANAGER_USER_ID, "manager@patansaccos.org.np", "MANAGER", patan.coop_id, "9851098765"),
+                (TELLER_USER_ID, "teller@patansaccos.org.np", "TELLER", patan.coop_id, "9841556677"),
+                (AUDITOR_USER_ID, "auditor@patansaccos.org.np", "ASC_AUDITOR", patan.coop_id, "9851122334"),
+                (SITA_USER_ID, "sita.tamang@example.com.np", "DEPOSITOR", patan.coop_id, "9841203040"),
+                (AAMA_USER_ID, "admin@patanaama12.org.np", "AAMA_ADMIN", aama.coop_id, "9841889900"),
             ]
-            for email, role, coop_id, phone in accounts:
+            for user_id, email, role, coop_id, phone in accounts:
                 existing = (
                     await db.execute(
                         select(User).where(
@@ -109,6 +125,7 @@ async def seed() -> None:
                 if existing is None:
                     db.add(
                         User(
+                            user_id=user_id,
                             coop_id=coop_id,
                             role=role,
                             email=email,
@@ -129,26 +146,21 @@ async def seed() -> None:
                 now = datetime.now(timezone.utc)
                 members = [
                     Member(
+                        member_id=UUID(f"bbbb{index:04d}-0000-4000-8000-00000000{index:04d}"),
                         coop_id=patan.coop_id,
-                        full_name=(
-                            "Sita Tamang" if index == 42
-                            else f"Demo Member {index:04d}"
-                        ),
-                        full_name_en=(
-                            "Sita Tamang" if index == 42
-                            else f"Demo Member {index:04d}"
-                        ),
-                        phone=f"980000{index:04d}",
+                        full_name=FEATURED_MEMBERS[index][0] if index in FEATURED_MEMBERS else f"Demo Member {index:04d}",
+                        full_name_en=FEATURED_MEMBERS[index][0] if index in FEATURED_MEMBERS else f"Demo Member {index:04d}",
+                        phone=FEATURED_MEMBERS[index][1] if index in FEATURED_MEMBERS else f"980000{index:04d}",
                         joined_at=now - timedelta(
-                            days=540 if index == 42 else random.randint(60, 1800)
+                            days=540 if index == 14 else random.randint(200, 1800)
                         ),
-                        household_id=f"HH-{index // 2:04d}",
+                        household_id=f"HH-{index:04d}",
                         phone_hash=f"phone-{index:04d}",
                         bank_acct_hash=f"bank-{index:04d}",
-                        is_director=index == 2,
+                        is_director=FEATURED_MEMBERS[index][3] if index in FEATURED_MEMBERS else False,
                         regular_savings_paisa=(
-                            10_000_000
-                            if index == 42
+                            FEATURED_MEMBERS[index][2]
+                            if index in FEATURED_MEMBERS
                             else random.randint(50_000_000, 100_000_000)
                         ),
                     )
@@ -174,13 +186,13 @@ async def seed() -> None:
                     await db.execute(
                         select(User).where(
                             User.coop_id == patan.coop_id,
-                            User.email == "sita@patan.demo",
+                            User.email == "sita.tamang@example.com.np",
                         )
                     )
                 ).scalar_one_or_none()
                 if depositor:
                     depositor.member_id = sita.member_id
-                    depositor.phone = sita.phone or "9800000042"
+                    depositor.phone = sita.phone or "9841203040"
 
             patan.total_deposits_paisa = sum(
                 int(member.regular_savings_paisa) for member in members
@@ -214,8 +226,9 @@ async def seed() -> None:
                     )
 
                 director = members[1]
+                director.phone_hash = "burner-ring-shared"
                 for index in range(12):
-                    member = members[(index + 1) % len(members)]
+                    member = members[100 + index]
                     member.phone_hash = "burner-ring-shared"
                     db.add(
                         Loan(

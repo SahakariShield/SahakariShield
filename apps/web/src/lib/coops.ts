@@ -46,7 +46,7 @@ export const FINANCE_THEME = {
 export const VERIFIED_COOPS: Record<string, VerifiedCoop> = {
   "patan-saccos": {
     slug: "patan-saccos",
-    coop_id: "patan-saccos-01",
+    coop_id: "11111111-1111-4111-8111-111111111111",
     name_en: "Patan Samudayik SACCOS",
     name_ne: "पाटन सामुदायिक बचत तथा ऋण सहकारी",
     short_en: "Patan SACCOS",
@@ -78,7 +78,7 @@ export const VERIFIED_COOPS: Record<string, VerifiedCoop> = {
   },
   "patan-aama-12": {
     slug: "patan-aama-12",
-    coop_id: "patan-aama-12",
+    coop_id: "22222222-2222-4222-8222-222222222222",
     name_en: "Patan Ward-12 Aama Samuha",
     name_ne: "पाटन वडा-१२ आमा समूह",
     short_en: "Patan Aama Samuha",

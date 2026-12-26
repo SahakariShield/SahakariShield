@@ -37,7 +37,7 @@ export default function PublicVerifyQrPage() {
 
       // 1. Try backend public verify endpoint first
       const apiRes = await apiFetch<ReceiptProofBundle>(
-        `/audit/verify-receipt/${encodeURIComponent(hash)}`
+        `/verify/${encodeURIComponent(hash)}`
       );
 
       if (active && apiRes.ok && apiRes.data) {

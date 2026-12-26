@@ -22,6 +22,10 @@ from app.models import PayrollVerification
 
 def _required_public_key() -> Ed25519PublicKey:
     key_pem = os.getenv("NIURAL_ED25519_PUBLIC_KEY")
+    if not key_pem and os.getenv("SAHAKARI_USE_DEMO_KEYS", "").lower() == "true":
+        from app.ledger.anchor import DEFAULT_NIURAL_PUBKEY_PATH
+        if DEFAULT_NIURAL_PUBKEY_PATH.is_file():
+            key_pem = DEFAULT_NIURAL_PUBKEY_PATH.read_text(encoding="utf-8")
     if not key_pem:
         raise HTTPException(503, "NIURAL_ED25519_PUBLIC_KEY is required to verify payroll proofs")
     try:

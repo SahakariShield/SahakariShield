@@ -196,7 +196,25 @@ async def day_end_close(
     user: dict = Depends(require_roles(["MANAGER"])),
     db: AsyncSession = Depends(get_db),
 ):
-    batch_date = (payload.batch_date if payload else None) or datetime.now(UTC).date()
+    if payload and payload.batch_date:
+        batch_date = payload.batch_date
+    else:
+        await set_tenant_context(db, user["coop_id"])
+        anchored_dates = select(MerkleAnchor.batch_date).where(
+            MerkleAnchor.coop_id == user["coop_id"]
+        )
+        latest_unanchored = (
+            await db.execute(
+                select(LedgerEntry.business_date)
+                .where(
+                    LedgerEntry.coop_id == user["coop_id"],
+                    LedgerEntry.business_date.not_in(anchored_dates),
+                )
+                .order_by(LedgerEntry.business_date.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        batch_date = latest_unanchored or datetime.now(UTC).date()
     # End the request transaction first: close_business_day owns its READ COMMITTED
     # boundary, advisory lock, tenant context, anchor insert and close-date update.
     await db.commit()

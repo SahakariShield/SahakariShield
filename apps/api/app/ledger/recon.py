@@ -32,7 +32,7 @@ def parse_bank_csv(content:bytes)->list[dict]:
   rows.append({"txn_date":datetime.strptime(r["txn_date"].strip(),"%Y-%m-%d").date(),"bank_ref":r["bank_ref"].strip(),"direction":direction,"amount_paisa":npr_to_paisa(r["amount_npr"])})
  return rows
 async def reconcile_rows(db:AsyncSession,coop_id,rows:list[dict])->dict:
- matched=0;unmatched=[];alert_count=0
+ matched=0;unmatched=[];alert_count=0;leaks=[];total_leak_paisa=0
  used=set((await db.execute(select(BankStatementRow.matched_ledger_id).where(BankStatementRow.coop_id==coop_id,BankStatementRow.matched_ledger_id.is_not(None)))).scalars().all())
  for row in rows:
   exists=(await db.execute(select(BankStatementRow.row_id).where(BankStatementRow.coop_id==coop_id,BankStatementRow.bank_ref==row["bank_ref"]))).scalar_one_or_none()
@@ -45,5 +45,7 @@ async def reconcile_rows(db:AsyncSession,coop_id,rows:list[dict])->dict:
    unmatched.append(row["bank_ref"])
    if row["direction"]=="DEBIT" and row["amount_paisa"]>THRESHOLD_PAISA:
     db.add(ComplianceAlert(coop_id=coop_id,source_tier="BANK_RECON",risk_score=Decimal("1.00000"),triage_band="CRITICAL",explanation_jsonb={"alert_code":"CRITICAL_OFF_LEDGER_CASH_LEAK","bank_ref":row["bank_ref"],"amount_paisa":row["amount_paisa"],"txn_date":row["txn_date"].isoformat()}));alert_count+=1
+    leaks.append({"bank_ref":row["bank_ref"],"date":row["txn_date"].isoformat(),"narration":f"Off-Ledger Bank Debit ({row['bank_ref']})","amount_paisa":row["amount_paisa"],"issue":"Bank debit missing in SACCOS internal ledger — escalated to ASC Audit"})
+    total_leak_paisa+=row["amount_paisa"]
  await db.flush()
- return {"processed":len(rows),"matched":matched,"unmatched":unmatched,"critical_alerts":alert_count}
+ return {"processed":len(rows),"matched":matched,"unmatched":unmatched,"critical_alerts":alert_count,"matched_count":matched,"leak_count":len(leaks),"total_leak_paisa":total_leak_paisa,"leaks":leaks}

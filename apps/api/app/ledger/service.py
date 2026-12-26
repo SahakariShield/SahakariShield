@@ -206,6 +206,8 @@ async def append_entry(
         if not sector or interest_rate_bps < 0 or len(guarantors) > 2:
             raise HTTPException(422, "Invalid loan terms")
         member.active_debt_paisa += amount_paisa
+        if hasattr(coop, "liquid_reserve_paisa"):
+            coop.liquid_reserve_paisa -= amount_paisa
         db.add(
             Loan(
                 coop_id=coop_id,
@@ -232,8 +234,6 @@ async def append_entry(
         if hasattr(coop, "total_deposits_paisa"):
             coop.total_deposits_paisa -= amount_paisa
             coop.liquid_reserve_paisa -= amount_paisa
-    elif entry_type == "LOAN_DISBURSEMENT" and hasattr(coop, "liquid_reserve_paisa"):
-        coop.liquid_reserve_paisa -= amount_paisa
 
     await db.flush()
     return {
@@ -267,6 +267,10 @@ def _verify_signed_verdict(payload: dict[str, Any], coop_id: UUID) -> None:
     if payload["coop_id"] != str(coop_id) or payload["signed_by"] != payload["maker_user_id"]:
         raise HTTPException(422, "ASC verdict signer or tenant does not match")
     key_pem = os.getenv("ASC_ED25519_PRIVATE_KEY")
+    if not key_pem and os.getenv("SAHAKARI_USE_DEMO_KEYS", "").lower() == "true":
+        from app.ledger.anchor import DEFAULT_CHECKPOINT_PRIVKEY_PATH
+        if DEFAULT_CHECKPOINT_PRIVKEY_PATH.is_file():
+            key_pem = DEFAULT_CHECKPOINT_PRIVKEY_PATH.read_text(encoding="utf-8")
     if not key_pem:
         raise HTTPException(503, "ASC_ED25519_PRIVATE_KEY is required to verify verdicts")
     try:

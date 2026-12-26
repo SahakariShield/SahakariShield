@@ -247,9 +247,31 @@ export default function AuditorWorkbenchPage() {
     buildHashChain().then(setChainBlocks);
 
     // Try live backend APIs silently (keeps demo state when offline)
-    apiFetch<AscAlert[]>("/asc/alerts").then((res) => {
+    apiFetch<Array<Record<string, unknown>>>("/asc/alerts").then((res) => {
       if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
-        setAlerts(res.data);
+        const mapped: AscAlert[] = res.data.map((row) => {
+          const exp = (row.explanation || {}) as Record<string, unknown>;
+          const band = String(row.triage_band || "IMMEDIATE").toUpperCase();
+          const score = Number(row.risk_score ?? 0.5);
+          const amount = Number(exp.amount_paisa ?? 0);
+          const code = String(exp.alert_code || row.source_tier || "ASC_ALERT");
+          return {
+            id: String(row.alert_id || row.id || "ASC-ALERT"),
+            tier: band === "DIGEST" || band === "WEEKLY" ? "WEEKLY" : "IMMEDIATE",
+            title_en: code.replaceAll("_", " "),
+            title_ne: code.replaceAll("_", " "),
+            member_id: String(exp.bank_ref || row.source_tier || "N/A"),
+            member_name: String(exp.bank_ref || row.source_tier || "Coop Alert"),
+            amount_paisa: Number.isFinite(amount) ? amount : 0,
+            z_score: Number((score <= 1 ? score * 5 : score / 20).toFixed(1)),
+            law_citation: "Cooperatives Act, 2074 / NRB Prudential Directive",
+            factors_en: [String(exp.triage_reason || code)],
+            factors_ne: [String(exp.triage_reason || code)],
+            created_at: String(row.created_at || "Live"),
+          };
+        });
+        setAlerts(mapped);
+        setSelectedAlertId(mapped[0].id);
       }
     });
 
@@ -291,13 +313,19 @@ export default function AuditorWorkbenchPage() {
         ? "Escalated to NCRA & Department of Cooperatives with hash proof."
         : "Reviewed supporting KYC documents; cleared by ASC.");
 
-    const apiRes = await apiFetch<{ sealed_hash?: string }>(
+    const backendVerdictMap: Record<VerdictAction, string> = {
+      FREEZE_ACCOUNT: "ESCALATE_BOARD_FREEZE_AND_EGM",
+      ESCALATE_NCRA: "CONFIRM_FRAUD_GENERATE_GOAML_STR",
+      APPROVE_CLEAN: "CLEARED_WITH_EVIDENCE",
+    };
+
+    const apiRes = await apiFetch<{ sealed_hash?: string; verdict_sha256?: string }>(
       `/asc/alerts/${encodeURIComponent(selectedAlert.id)}/verdict`,
       {
         method: "POST",
         body: JSON.stringify({
-          verdict: action,
-          auditor_note: noteText,
+          verdict: backendVerdictMap[action],
+          rationale: noteText.length >= 10 ? noteText : `${noteText} (ASC signed)`,
         }),
       }
     );

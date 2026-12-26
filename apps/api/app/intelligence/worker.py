@@ -12,6 +12,7 @@ import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -273,7 +274,7 @@ async def run_tier2_scan(coop_id: str, ledger_id: str) -> dict[str, Any] | None:
                 "source_tier": "TIER2_COLLUSION_GRAPH"
                 if matching_breach is not None
                 else "TIER2_ISOLATION_FOREST",
-                "risk_score": decision.risk_score,
+                "risk_score": (Decimal(decision.risk_score) / Decimal(100)).quantize(Decimal("0.00001")),
                 "triage_band": decision.band,
                 "linked_ledger_ids": linked_ids,
                 "explanation_jsonb": json.dumps(explanation),

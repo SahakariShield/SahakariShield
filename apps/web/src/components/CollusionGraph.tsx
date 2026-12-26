@@ -448,9 +448,9 @@ export default function CollusionGraph({
             <span
               className={`inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1 text-xs font-extrabold ${
                 selectedMeta.risk === "CRITICAL"
-                  ? `${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}${FINANCE_THEME.debtText}`
+                  ? `${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder} ${FINANCE_THEME.debtText}`
                   : selectedMeta.risk === "WARNING"
-                  ? `${FINANCE_THEME.warningBg}${FINANCE_THEME.warningBorder} ${FINANCE_THEME.warningText}` : `${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}${FINANCE_THEME.incomeText}`
+                  ? `${FINANCE_THEME.warningBg} ${FINANCE_THEME.warningBorder} ${FINANCE_THEME.warningText}` : `${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder} ${FINANCE_THEME.incomeText}`
               }`}
             >
               {selectedMeta.risk === "CRITICAL" ? (
@@ -511,10 +511,10 @@ export default function CollusionGraph({
                   key={i}
                   className={`flex items-start gap-2 rounded-xl border-2 p-3 text-xs font-bold ${
                     selectedMeta.risk === "CLEAN"
-                      ? `${FINANCE_THEME.incomeBg}${FINANCE_THEME.incomeBorder} text-[#14532D]`
+                      ? `${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder} text-[#14532D]`
                       : selectedMeta.risk === "WARNING"
-                      ? `${FINANCE_THEME.warningBg}${FINANCE_THEME.warningBorder} text-[#78350F]`
-                      : `${FINANCE_THEME.debtBg}${FINANCE_THEME.debtBorder} text-[#991B1B]`
+                      ? `${FINANCE_THEME.warningBg} ${FINANCE_THEME.warningBorder} text-[#78350F]`
+                      : `${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder} text-[#991B1B]`
                   }`}
                 >
                   {selectedMeta.risk === "CLEAN" ? (

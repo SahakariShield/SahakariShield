@@ -151,6 +151,10 @@ async def sign_and_seal_verdict(
         raise HTTPException(409, "Alert already has a verdict")
 
     key_pem = os.getenv("ASC_ED25519_PRIVATE_KEY")
+    if not key_pem and os.getenv("SAHAKARI_USE_DEMO_KEYS", "").lower() == "true":
+        from app.ledger.anchor import DEFAULT_CHECKPOINT_PRIVKEY_PATH
+        if DEFAULT_CHECKPOINT_PRIVKEY_PATH.is_file():
+            key_pem = DEFAULT_CHECKPOINT_PRIVKEY_PATH.read_text(encoding="utf-8")
     if not key_pem:
         raise HTTPException(503, "ASC_ED25519_PRIVATE_KEY is required to sign verdicts")
     try:
