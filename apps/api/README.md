@@ -42,21 +42,21 @@ The backend does not custody or transfer funds. It records and checks cooperativ
 
 ```text
 apps/api/
-├── app/
-│   ├── api/v1/       # FastAPI routers
-│   ├── asc/          # Alerts, graph, digest and signed verdict services
-│   ├── core/         # Auth, DB sessions, RLS and tenant provisioning
-│   ├── exports/      # Regulatory pack and PDF generation
-│   ├── ledger/       # Hash chain, Merkle proofs and bank reconciliation
-│   ├── member/       # Exposure, credit and payroll-proof services
-│   ├── models/       # SQLAlchemy models
-│   └── policy/       # Deterministic transaction policy engine
-├── alembic/
-│   └── versions/     # Database schema revisions
-├── scripts/          # Demo seed and sample bank CSV
-├── tests/            # API, ledger, policy and signature tests
-├── Dockerfile
-└── pyproject.toml
+â”œâ”€â”€ app/
+â”‚   â”œâ”€â”€ api/v1/       # FastAPI routers
+â”‚   â”œâ”€â”€ asc/          # Alerts, graph, digest and signed verdict services
+â”‚   â”œâ”€â”€ core/         # Auth, DB sessions, RLS and tenant provisioning
+â”‚   â”œâ”€â”€ exports/      # Regulatory pack and PDF generation
+â”‚   â”œâ”€â”€ ledger/       # Hash chain, Merkle proofs and bank reconciliation
+â”‚   â”œâ”€â”€ member/       # Exposure, credit and payroll-proof services
+â”‚   â”œâ”€â”€ models/       # SQLAlchemy models
+â”‚   â””â”€â”€ policy/       # Deterministic transaction policy engine
+â”œâ”€â”€ alembic/
+â”‚   â””â”€â”€ versions/     # Database schema revisions
+â”œâ”€â”€ scripts/          # Demo seed and sample bank CSV
+â”œâ”€â”€ tests/            # API, ledger, policy and signature tests
+â”œâ”€â”€ Dockerfile
+â””â”€â”€ pyproject.toml
 ```
 
 ## 4. Database architecture
@@ -291,3 +291,9 @@ These checks validate the local Python test suite and static checks. They do not
 ---
 
 For the overall product concept, team information and frontend handoff, see the repository-level [README](../../README.md).
+
+## Integration from feature branches
+
+The backend integration branch now contains isolated cryptographic primitives from `feat/ledger-crypto` (RFC 8785 canonicalization, domain-separated SHA-256 chain, Ed25519 anchor signing, RFC 3161 token verification) and deterministic compliance / Tier-2 intelligence modules from `feat/compliance-ml-graph` (policy registry, rule set, feature extraction, isolation forest, collusion graph and triage). The auditor collusion-graph endpoint now uses the Tier-2 graph builder against the request's tenant-scoped database session. The new cryptographic hash format is not yet used by `append_entry`; existing persisted hashes use the legacy format, so switching formats requires a versioned hash migration and verifier compatibility work.
+
+The original tenant-aware append service and existing Merkle proof API remain authoritative; the imported cryptographic Merkle implementation is isolated as `merkle_v1.py` to avoid changing the existing proof format. External TSA day-close is not yet wired into the existing day-end endpoint because the feature branch's persistence contract differs from the current `merkle_anchors` schema. Likewise, the Tier-2 background scan entrypoint still needs a tenant-aware job runner before it can be scheduled automatically; do not invoke its shared-session convenience entrypoint in a multi-tenant deployment. The static policy registry is available for rule evaluation and test coverage; the existing database-backed transaction gate remains the enforced write-path until a snapshot adapter is added.

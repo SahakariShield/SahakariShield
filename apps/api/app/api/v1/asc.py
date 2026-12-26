@@ -5,7 +5,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.asc.service import (
-    build_collusion_graph,
     get_alert_queue,
     get_pre_deadline_sweep,
     get_weekly_digest,
@@ -13,6 +12,7 @@ from app.asc.service import (
 )
 from app.core.auth import require_roles
 from app.core.db import get_db
+from app.intelligence.worker import get_coop_collusion_graph
 
 router = APIRouter(prefix="/asc", tags=["ASC auditor"])
 ASC_ROLES = ["ASC_AUDITOR", "AAMA_ADMIN"]
@@ -31,7 +31,7 @@ async def graph(
     user: dict = Depends(require_roles(ASC_ROLES)),
     db: AsyncSession = Depends(get_db),
 ):
-    return await build_collusion_graph(user, db)
+    return await get_coop_collusion_graph(db, str(user["coop_id"]))
 
 
 @router.get("/weekly-digest")
