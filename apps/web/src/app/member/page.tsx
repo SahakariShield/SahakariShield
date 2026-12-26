@@ -25,6 +25,7 @@ import {
   Sparkles,
   Wallet,
   Scale,
+  History,
 } from "lucide-react";
 import { apiFetch, AuthSession, formatNPR, getAuth } from "@/lib/api";
 import {
@@ -33,6 +34,12 @@ import {
   getVerifiedCoop,
 } from "@/lib/coops";
 import { useLanguage, toNepaliDigits } from "@/lib/i18n";
+import {
+  computeMemberLiveBalances,
+  getLiveTransactions,
+  LiveTransaction,
+  subscribeLiveLedger,
+} from "@/lib/liveStore";
 import {
   buildDemoVerifiedReceipt,
   ReceiptProofBundle,
@@ -58,34 +65,30 @@ interface PeerGuarantor {
   verified: boolean;
 }
 
-const DEFAULT_EXPOSURE: ExposureSlice[] = [
+const DEFAULT_EXPOSURE_WEIGHTS = [
   {
     name_ne: "कृषि तथा पशुपालन कर्जा",
     name_en: "Agriculture & Livestock Loans",
-    amount_paisa: 4200000, // NPR 42,000.00
     pct: 42,
-    color: "#14532D", // Deep Forest Green
+    color: "#14532D",
   },
   {
     name_ne: "महिला लघु उद्यम कर्जा",
     name_en: "Women's Micro-Enterprise",
-    amount_paisa: 2600000, // NPR 26,000.00
     pct: 26,
-    color: "#1D4ED8", // Strong Royal Blue (color-blind distinct)
+    color: "#1D4ED8",
   },
   {
     name_ne: "बैंक तरलता मौज्दात (नबिल बैंक)",
     name_en: "Liquid Bank Reserve (Nabil Bank)",
-    amount_paisa: 2000000, // NPR 20,000.00
     pct: 20,
-    color: "#B45309", // High-contrast Amber-Brown
+    color: "#B45309",
   },
   {
     name_ne: "नेपाल सरकारको ऋणपत्र / ट्रेजरी बिल",
     name_en: "Nepal Govt. Bonds / T-Bills",
-    amount_paisa: 1200000, // NPR 12,000.00
     pct: 12,
-    color: "#525252", // Neutral Charcoal
+    color: "#525252",
   },
 ];
 
@@ -113,20 +116,19 @@ const DEFAULT_GUARANTORS: PeerGuarantor[] = [
 export default function MemberDashboardPage() {
   const { lang, t } = useLanguage();
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [liveTxs, setLiveTxs] = useState<LiveTransaction[]>([]);
 
-  // Financial Summary (Integer Paisa)
-  const [totalSavingsPaisa, setTotalSavingsPaisa] = useState(10000000); // NPR 1,00,000.00
-  const [activeLoanDebtPaisa] = useState(1500000); // NPR 15,000.00
-  const [shareAssetPaisa] = useState(1000000); // NPR 10,000.00
-  const [equityCushionPct] = useState(14.2);
+  // Base balances (Integer Paisa)
+  const [baseSavingsPaisa, setBaseSavingsPaisa] = useState(10000000); // NPR 1,00,000.00
+  const baseDebtPaisa = 1500000; // NPR 15,000.00
+  const shareAssetPaisa = 1000000; // NPR 10,000.00
+  const equityCushionPct = 14.2;
 
-  // Exposure & Credit State
-  const [exposure, setExposure] = useState<ExposureSlice[]>(DEFAULT_EXPOSURE);
   const [creditScore, setCreditScore] = useState(742);
-  const [maxEligibleLoanPaisa, setMaxEligibleLoanPaisa] = useState(25000000); // NPR 2,50,000.00
+  const [maxEligibleLoanPaisa, setMaxEligibleLoanPaisa] = useState(25000000);
   const [guarantors] = useState<PeerGuarantor[]>(DEFAULT_GUARANTORS);
 
-  // Modals: Cooperative Details ("सहकारीको विवरण") & Niural Payroll Proof
+  // Modals
   const [coopModalOpen, setCoopModalOpen] = useState(false);
   const [niuralModalOpen, setNiuralModalOpen] = useState(false);
   const [niuralEmployer, setNiuralEmployer] = useState(
@@ -138,7 +140,7 @@ export default function MemberDashboardPage() {
   const [niuralImported, setNiuralImported] = useState(false);
   const [niuralLoading, setNiuralLoading] = useState(false);
 
-  // Offline WebCrypto Verifier State
+  // Offline WebCrypto Verifier
   const [receiptBundle, setReceiptBundle] =
     useState<ReceiptProofBundle | null>(null);
   const [verifyOutcome, setVerifyOutcome] =
@@ -148,29 +150,23 @@ export default function MemberDashboardPage() {
 
   useEffect(() => {
     setSession(getAuth());
+    const syncLedger = () => setLiveTxs(getLiveTransactions());
+    syncLedger();
+    const unsub = subscribeLiveLedger(syncLedger);
 
-    // Build real SHA-256 demo receipt bundle locally
     buildDemoVerifiedReceipt().then(setReceiptBundle);
 
-    // Fetch live data if backend is running (silently keeps demo state if offline)
-    apiFetch<{
-      total_savings_paisa?: number;
-      slices?: ExposureSlice[];
-    }>("/member/me/exposure").then((res) => {
-      if (res.ok && res.data) {
-        if (typeof res.data.total_savings_paisa === "number") {
-          setTotalSavingsPaisa(res.data.total_savings_paisa);
-        }
-        if (Array.isArray(res.data.slices) && res.data.slices.length > 0) {
-          setExposure(res.data.slices);
+    apiFetch<{ total_savings_paisa?: number }>("/member/me/exposure").then(
+      (res) => {
+        if (res.ok && typeof res.data?.total_savings_paisa === "number") {
+          setBaseSavingsPaisa(res.data.total_savings_paisa);
         }
       }
-    });
+    );
 
-    apiFetch<{
-      score?: number;
-      max_eligible_paisa?: number;
-    }>("/member/me/credit-eligibility").then((res) => {
+    apiFetch<{ score?: number; max_eligible_paisa?: number }>(
+      "/member/me/credit-eligibility"
+    ).then((res) => {
       if (res.ok && res.data) {
         if (typeof res.data.score === "number") setCreditScore(res.data.score);
         if (typeof res.data.max_eligible_paisa === "number") {
@@ -178,10 +174,29 @@ export default function MemberDashboardPage() {
         }
       }
     });
+
+    return unsub;
   }, []);
 
   const coop =
     getVerifiedCoop(session?.coop_slug) || getVerifiedCoop(DEFAULT_COOP_SLUG)!;
+
+  // Live synced balances for M0014 (Sita Tamang)
+  const memberLive = computeMemberLiveBalances(
+    "M0014",
+    baseSavingsPaisa,
+    baseDebtPaisa,
+    liveTxs
+  );
+
+  const totalSavingsPaisa = memberLive.savingsPaisa;
+  const activeLoanDebtPaisa = memberLive.debtPaisa;
+
+  // Recharts slices recalculate proportionally with live savings
+  const exposure: ExposureSlice[] = DEFAULT_EXPOSURE_WEIGHTS.map((w) => ({
+    ...w,
+    amount_paisa: Math.round((totalSavingsPaisa * w.pct) / 100),
+  }));
 
   const displayName =
     lang === "ne"
@@ -231,9 +246,8 @@ export default function MemberDashboardPage() {
         setMaxEligibleLoanPaisa(res.data.new_max_eligible_paisa);
       }
     } else if (!niuralImported) {
-      // Offline demo boost
       setCreditScore((prev) => Math.min(850, prev + 48));
-      setMaxEligibleLoanPaisa((prev) => prev + 10000000); // + NPR 1,00,000.00
+      setMaxEligibleLoanPaisa((prev) => prev + 10000000);
     }
 
     setNiuralImported(true);
@@ -241,19 +255,20 @@ export default function MemberDashboardPage() {
     setNiuralModalOpen(false);
   };
 
-  const scorePct = Math.min(100, Math.max(0, ((creditScore - 300) / 550) * 100));
+  const scorePct = Math.min(
+    100,
+    Math.max(0, ((creditScore - 300) / 550) * 100)
+  );
 
   return (
     <div className="min-h-screen bg-[#F5F5F0] px-4 py-6 sm:px-6">
       <div className="mx-auto max-w-6xl space-y-6">
-        {/* ============================================================
-            HERO DASHBOARD CARD (Faithful to Sketch #3 + Color-Blind Safe)
-            ============================================================ */}
+        {/* HERO DASHBOARD CARD */}
         <section className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs sm:p-8">
           <div className="flex flex-col justify-between gap-4 border-b-2 border-neutral-200 pb-5 md:flex-row md:items-center">
             <div>
               <p className="text-sm font-bold tracking-wide text-neutral-700 uppercase">
-                {t("बचतकर्ता ड्यासबोर्ड", "Depositor Dashboard")}
+                {t("बचतकर्ता ड्यासबोर्ड", "Depositor Dashboard")} • M0014
               </p>
               <h1 className="mt-1 text-2xl font-extrabold text-[#111111] sm:text-3xl">
                 {t(`नमस्ते, ${displayName} !`, `Namaste, ${displayName}!`)}
@@ -272,7 +287,6 @@ export default function MemberDashboardPage() {
               </div>
             </div>
 
-            {/* Sketch CTA: "सहकारीको विवरणको लागि यहाँ थिच्नुहोस्" */}
             <button
               type="button"
               onClick={() => setCoopModalOpen(true)}
@@ -289,9 +303,8 @@ export default function MemberDashboardPage() {
             </button>
           </div>
 
-          {/* 3 HIGH-CONTRAST, COLOR-BLIND SAFE FINANCIAL CARDS */}
+          {/* 3 HIGH-CONTRAST LIVE FINANCIAL CARDS */}
           <div className="mt-6 grid gap-4 md:grid-cols-3">
-            {/* Total Savings — GREEN + PLUS/UP ICON */}
             <div
               className={`rounded-2xl border-2 p-5 ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`}
             >
@@ -311,13 +324,12 @@ export default function MemberDashboardPage() {
               </p>
               <p className="mt-1.5 text-xs font-bold text-neutral-800">
                 {t(
-                  "✓ दैनिक मर्कल लेजरमा सुरक्षित रूपमा प्रमाणित",
-                  "✓ Cryptographically sealed in daily Merkle ledger"
+                  "✓ दैनिक मर्कल लेजरमा लाइभ अद्यावधिक",
+                  "✓ Live synced with cooperative Merkle ledger"
                 )}
               </p>
             </div>
 
-            {/* Active Loan / Debt — RED + MINUS/DOWN ICON */}
             <div
               className={`rounded-2xl border-2 p-5 ${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`}
             >
@@ -343,7 +355,6 @@ export default function MemberDashboardPage() {
               </p>
             </div>
 
-            {/* Share Assets — NEUTRAL HIGH-CONTRAST WITH WALLET ICON */}
             <div className="rounded-2xl border-2 border-neutral-400 bg-[#FAFAF8] p-5">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-extrabold text-[#111111]">
@@ -367,11 +378,67 @@ export default function MemberDashboardPage() {
           </div>
         </section>
 
-        {/* ============================================================
-            ROW 2: PRO-RATA DEPLOYMENT CHART + OFFLINE WEBCRYPTO VERIFIER
-            ============================================================ */}
+        {/* LIVE PASSBOOK TRANSACTIONS FOR THIS MEMBER */}
+        <section className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs">
+          <div className="mb-4 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <History className="h-5 w-5 text-[#14532D]" />
+              <h2 className="text-lg font-extrabold text-[#111111]">
+                {t(
+                  "तपाईंको हालैको पासबुक विवरण (लाइभ)",
+                  "Your Recent Verified Passbook Entries (Live)"
+                )}
+              </h2>
+            </div>
+            <span className="rounded-full border border-[#15803D] bg-[#ECFDF5] px-3 py-1 text-xs font-extrabold text-[#14532D]">
+              {memberLive.memberHistory.length} {t("कारोबार", "Entries")}
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b-2 border-neutral-300 bg-[#FAFAF8] text-xs font-extrabold text-[#111111] uppercase">
+                <tr>
+                  <th className="px-3 py-2.5">{t("रसिद / Ref", "ID / Ref")}</th>
+                  <th className="px-3 py-2.5">{t("प्रयोजन", "Purpose")}</th>
+                  <th className="px-3 py-2.5">{t("माध्यम", "Channel")}</th>
+                  <th className="px-3 py-2.5 text-right">{t("रकम", "Amount")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-200">
+                {memberLive.memberHistory.map((tx) => {
+                  const isDeposit = tx.transaction_type === "DEPOSIT";
+                  return (
+                    <tr key={tx.id}>
+                      <td className="px-3 py-3 font-mono text-xs font-bold text-[#111111]">
+                        {tx.id}
+                        <span className="block text-[11px] text-neutral-600">
+                          {tx.reference_no} • {tx.timestamp}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 font-bold text-[#111111]">
+                        {tx.purpose}
+                      </td>
+                      <td className="px-3 py-3 text-xs font-bold text-neutral-700">
+                        {tx.payment_channel}
+                      </td>
+                      <td
+                        className={`px-3 py-3 text-right font-extrabold ${
+                          isDeposit ? "text-[#14532D]" : "text-[#991B1B]"
+                        }`}
+                      >
+                        {isDeposit ? "+" : "-"} {formatNPR(tx.amount_paisa)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* ROW 2: PRO-RATA DEPLOYMENT CHART + OFFLINE WEBCRYPTO VERIFIER */}
         <div className="grid gap-6 lg:grid-cols-12">
-          {/* Pro-Rata Savings Deployment (Recharts + Equity Cushion) */}
           <section className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs lg:col-span-7">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
@@ -422,7 +489,6 @@ export default function MemberDashboardPage() {
                 </ResponsiveContainer>
               </div>
 
-              {/* Accessible Color + Percentage + Exact NPR Breakdown List */}
               <div className="space-y-2.5 sm:col-span-7">
                 {exposure.map((item, idx) => (
                   <div
@@ -451,7 +517,6 @@ export default function MemberDashboardPage() {
               </div>
             </div>
 
-            {/* First-Loss Equity Cushion Meter */}
             <div className="mt-6 rounded-2xl border-2 border-[#15803D] bg-[#ECFDF5] p-4">
               <div className="flex items-center justify-between text-sm font-extrabold text-[#111111]">
                 <span>
@@ -477,7 +542,7 @@ export default function MemberDashboardPage() {
             </div>
           </section>
 
-          {/* Offline Receipt Verifier (Browser WebCrypto SHA-256) */}
+          {/* Offline Receipt Verifier */}
           <section className="flex flex-col justify-between rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs lg:col-span-5">
             <div>
               <div className="flex items-start justify-between gap-2">
@@ -530,7 +595,6 @@ export default function MemberDashboardPage() {
                 </div>
               )}
 
-              {/* Verification Actions */}
               <div className="mt-4 flex flex-wrap gap-2.5">
                 <button
                   type="button"
@@ -554,7 +618,6 @@ export default function MemberDashboardPage() {
                 </button>
               </div>
 
-              {/* Outcome Banner (Color-Blind Safe) */}
               {verifyOutcome && (
                 <div
                   role="status"
@@ -605,7 +668,6 @@ export default function MemberDashboardPage() {
               )}
             </div>
 
-            {/* Public QR Verification Page Link */}
             {receiptBundle && (
               <div className="mt-5 border-t-2 border-neutral-200 pt-4">
                 <Link
@@ -626,12 +688,9 @@ export default function MemberDashboardPage() {
           </section>
         </div>
 
-        {/* ============================================================
-            ROW 3: MICRO-CREDIT SCORE + 2 PEER GUARANTORS + NIURAL PROOF
-            ============================================================ */}
+        {/* ROW 3: MICRO-CREDIT SCORE + PEER GUARANTORS + NIURAL PROOF */}
         <section className="rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-xs">
           <div className="grid gap-6 lg:grid-cols-12">
-            {/* Credit Eligibility Card (300 - 850) */}
             <div className="space-y-4 lg:col-span-7">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -649,7 +708,6 @@ export default function MemberDashboardPage() {
                   </p>
                 </div>
 
-                {/* Prominent Niural AI Alignment Button */}
                 <button
                   type="button"
                   onClick={() => setNiuralModalOpen(true)}
@@ -662,10 +720,7 @@ export default function MemberDashboardPage() {
                           "✓ Niural तलब प्रमाण जोडियो",
                           "✓ Niural Payroll Proof Verified"
                         )
-                      : t(
-                          "Import Verified Niural Payroll Proof",
-                          "Import Verified Niural Payroll Proof"
-                        )}
+                      : "Import Verified Niural Payroll Proof"}
                   </span>
                 </button>
               </div>
@@ -716,7 +771,6 @@ export default function MemberDashboardPage() {
               </div>
             </div>
 
-            {/* 2 Verified Peer Guarantors */}
             <div className="rounded-2xl border-2 border-neutral-300 bg-[#FAFAF8] p-4 lg:col-span-5">
               <div className="mb-3 flex items-center gap-2">
                 <Users className="h-5 w-5 text-[#14532D]" />
@@ -761,9 +815,7 @@ export default function MemberDashboardPage() {
         </section>
       </div>
 
-      {/* ============================================================
-          MODAL 1: सहकारीको विवरण (COOPERATIVE DETAILS FROM SKETCH)
-          ============================================================ */}
+      {/* MODAL 1: COOPERATIVE DETAILS */}
       {coopModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
           <div className="w-full max-w-lg rounded-3xl border-2 border-neutral-400 bg-white p-6 shadow-2xl">
@@ -777,7 +829,10 @@ export default function MemberDashboardPage() {
                 </h2>
                 <p className="text-xs font-semibold text-neutral-700">
                   {lang === "ne" ? coop.address_ne : coop.address_en} •{" "}
-                  {t(`स्थापना वि.सं. ${coop.established_bs}`, `Est. BS ${coop.established_bs}`)}
+                  {t(
+                    `स्थापना वि.सं. ${coop.established_bs}`,
+                    `Est. BS ${coop.established_bs}`
+                  )}
                 </p>
               </div>
               <button
@@ -819,7 +874,7 @@ export default function MemberDashboardPage() {
                   {t("निष्क्रिय कर्जा (NPL)", "Non-Performing Loans")}
                 </p>
                 <p className="mt-1 text-base font-extrabold text-[#14532D]">
-                 ✓ {coop.stats.npl_pct}% ({"< 5%"})
+                  ✓ {coop.stats.npl_pct}% ({"< 5%"})
                 </p>
               </div>
             </div>
@@ -852,9 +907,7 @@ export default function MemberDashboardPage() {
         </div>
       )}
 
-      {/* ============================================================
-          MODAL 2: IMPORT VERIFIED NIURAL PAYROLL PROOF
-          ============================================================ */}
+      {/* MODAL 2: IMPORT VERIFIED NIURAL PAYROLL PROOF */}
       {niuralModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
           <form

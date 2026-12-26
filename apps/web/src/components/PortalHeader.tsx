@@ -8,8 +8,10 @@ import {
   X,
   ShieldCheck,
   LayoutDashboard,
+  Landmark,
   Scale,
   UserCheck,
+  Users,
   LogOut,
   Building2,
   Globe,
@@ -93,7 +95,6 @@ export default function PortalHeader() {
       <header className="sticky top-0 z-40 border-b-2 border-neutral-300 bg-white">
         <div className="mx-auto max-w-6xl px-4 py-3 sm:px-6">
           <div className="flex items-center justify-between gap-3">
-            {/* Top-Left: Clear Labeled Menu Button + High-Contrast Date/Time */}
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -113,7 +114,6 @@ export default function PortalHeader() {
               </div>
             </div>
 
-            {/* Center: Cooperative Name + Powered by SahakariShield + Compact Language Switch */}
             <div className="flex flex-col items-center text-center">
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-extrabold text-[#111111] sm:text-base">
@@ -158,7 +158,6 @@ export default function PortalHeader() {
               </div>
             </div>
 
-            {/* Top-Right: Role Badge + Cooperative Logo */}
             <div className="flex items-center gap-2.5">
               {roleInfo && (
                 <span
@@ -180,7 +179,6 @@ export default function PortalHeader() {
         </div>
       </header>
 
-      {/* High-Contrast Slide-Over Drawer */}
       {drawerOpen && (
         <div className="fixed inset-0 z-50 flex">
           <div
@@ -188,7 +186,7 @@ export default function PortalHeader() {
             onClick={() => setDrawerOpen(false)}
           />
 
-          <aside className="relative z-10 flex h-full w-80 max-w-[88vw] flex-col justify-between border-r-2 border-neutral-300 bg-white p-5 shadow-2xl">
+          <aside className="relative z-10 flex h-full w-80 max-w-[88vw] flex-col justify-between overflow-y-auto border-r-2 border-neutral-300 bg-white p-5 shadow-2xl">
             <div className="space-y-6">
               <div className="flex items-center justify-between border-b-2 border-neutral-200 pb-4">
                 <div className="flex items-center gap-3">
@@ -244,7 +242,20 @@ export default function PortalHeader() {
                   }`}
                 >
                   <LayoutDashboard className="h-5 w-5" />
-                  {t("प्रबन्धक र टेलर पोर्टल", "Manager & Teller Portal")}
+                  {t("प्रबन्धक अनुपालन पोर्टल", "Manager Compliance Portal")}
+                </Link>
+
+                <Link
+                  href="/teller"
+                  onClick={() => setDrawerOpen(false)}
+                  className={`flex items-center gap-3 rounded-xl border-2 px-3.5 py-3 text-sm font-bold transition ${
+                    pathname.startsWith("/teller")
+                      ? `${coop.theme.primaryBg} border-transparent text-white`
+                      : "border-neutral-200 bg-neutral-50 text-[#111111] hover:border-[#111111]"
+                  }`}
+                >
+                  <Landmark className="h-5 w-5" />
+                  {t("टेलर नगद काउन्टर", "Teller Cash Counter")}
                 </Link>
 
                 <Link
@@ -258,6 +269,19 @@ export default function PortalHeader() {
                 >
                   <Scale className="h-5 w-5" />
                   {t("लेखा सुपरीवेक्षण (ASC)", "ASC Auditor Workbench")}
+                </Link>
+
+                <Link
+                  href="/aama"
+                  onClick={() => setDrawerOpen(false)}
+                  className={`flex items-center gap-3 rounded-xl border-2 px-3.5 py-3 text-sm font-bold transition ${
+                    pathname.startsWith("/aama")
+                      ? `${coop.theme.primaryBg} border-transparent text-white`
+                      : "border-neutral-200 bg-neutral-50 text-[#111111] hover:border-[#111111]"
+                  }`}
+                >
+                  <Users className="h-5 w-5" />
+                  {t("आमा समूह बचत पोर्टल", "Aama Samuha Portal")}
                 </Link>
               </nav>
 
@@ -282,7 +306,7 @@ export default function PortalHeader() {
               </div>
             </div>
 
-            <div className="space-y-2.5 border-t-2 border-neutral-200 pt-4">
+            <div className="mt-6 space-y-2.5 border-t-2 border-neutral-200 pt-4">
               <button
                 type="button"
                 onClick={() => setLang(lang === "ne" ? "en" : "ne")}

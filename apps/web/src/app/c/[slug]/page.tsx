@@ -17,6 +17,9 @@ import {
   MapPin,
   HelpCircle,
   AlertTriangle,
+  UserPlus,
+  LogIn,
+  Info,
 } from "lucide-react";
 import { apiFetch, setAuth, UserRole } from "@/lib/api";
 import {
@@ -34,12 +37,25 @@ interface DemoPersona {
   name_en: string;
   phone: string;
   email: string;
+  password: string;
   coop_slug: string;
   redirect: string;
   note_ne: string;
   note_en: string;
   icon: typeof User;
 }
+
+interface LocalRegisteredUser {
+  member_id: string;
+  name_en: string;
+  name_ne: string;
+  phone: string;
+  password: string;
+  role: UserRole;
+  coop_slug: string;
+}
+
+const REGISTERED_USERS_KEY = "sahakarishield_registered_users_v1";
 
 const DEMO_PERSONAS: DemoPersona[] = [
   {
@@ -50,6 +66,7 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Sita Tamang",
     phone: "9841203040",
     email: "sita.tamang@example.com.np",
+    password: "123456",
     coop_slug: "patan-saccos",
     redirect: "/member",
     note_ne: "बचत विवरण र रसिद जाँच",
@@ -64,6 +81,7 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Ramesh Shrestha",
     phone: "9851098765",
     email: "manager@patansaccos.org.np",
+    password: "123456",
     coop_slug: "patan-saccos",
     redirect: "/manager",
     note_ne: "EMMA कानुन गेट र बैंक मिलान",
@@ -78,8 +96,9 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Bina Maharjan",
     phone: "9841556677",
     email: "teller@patansaccos.org.np",
+    password: "123456",
     coop_slug: "patan-saccos",
-    redirect: "/manager",
+    redirect: "/teller",
     note_ne: "नगद काउन्टर र बचत",
     note_en: "Cash Counter & Deposits",
     icon: Landmark,
@@ -92,6 +111,7 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Hari Prasad Adhikari",
     phone: "9851122334",
     email: "auditor@patansaccos.org.np",
+    password: "123456",
     coop_slug: "patan-saccos",
     redirect: "/auditor",
     note_ne: "लेखा जाँच र ट्याम्पर डेमो",
@@ -106,13 +126,24 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Maya Gurung",
     phone: "9841889900",
     email: "admin@patanaama12.org.np",
+    password: "123456",
     coop_slug: "patan-aama-12",
-    redirect: "/manager",
+    redirect: "/aama",
     note_ne: "पाटन वडा-१२ आमा समूह",
     note_en: "Patan Ward-12 Women's Group",
     icon: Users,
   },
 ];
+
+function getLocalRegisteredUsers(): LocalRegisteredUser[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(REGISTERED_USERS_KEY);
+    return raw ? (JSON.parse(raw) as LocalRegisteredUser[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 export default function VerifiedCoopLoginPage() {
   const params = useParams();
@@ -123,8 +154,20 @@ export default function VerifiedCoopLoginPage() {
   const coop: VerifiedCoop | null = getVerifiedCoop(slug);
 
   const [now, setNow] = useState<Date | null>(null);
+  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+
+  // Login Form
   const [phoneOrId, setPhoneOrId] = useState("");
   const [password, setPassword] = useState("");
+
+  // Sign-Up Form (No OTP)
+  const [fullName, setFullName] = useState("");
+  const [signupPhone, setSignupPhone] = useState("");
+  const [signupPassword, setSignupPassword] = useState("");
+  const [signupRole, setSignupRole] = useState<"DEPOSITOR" | "AAMA_ADMIN">(
+    slug === "patan-aama-12" ? "AAMA_ADMIN" : "DEPOSITOR"
+  );
+
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -136,12 +179,10 @@ export default function VerifiedCoopLoginPage() {
 
   const dt = now ? formatLiveDateTime(now) : { dateStr: "", timeStr: "" };
 
-  // ELDERLY & LOW-VISION FRIENDLY WRONG-LINK PICKER (No confusing URLs)
   if (!coop) {
     return (
       <div className="min-h-screen bg-[#F5F5F0] px-4 py-10 sm:px-6">
         <div className="mx-auto max-w-lg space-y-6">
-          {/* Language Switch */}
           <div className="flex justify-center">
             <div className="inline-flex items-center rounded-full border-2 border-neutral-400 bg-white p-1 text-sm font-bold">
               <button
@@ -189,7 +230,7 @@ export default function VerifiedCoopLoginPage() {
                 <Link
                   key={item.slug}
                   href={`/c/${item.slug}`}
-                  className="group flex items-center justify-between gap-4 rounded-2xl border-2 border-neutral-400 bg-[#FAFAF8] p-4 transition hover:border-[#111111] hover:bg-white focus:ring-4 focus:ring-[#111111]/20 focus:outline-none"
+                  className="group flex items-center justify-between gap-4 rounded-2xl border-2 border-neutral-400 bg-[#FAFAF8] p-4 transition hover:border-[#111111] hover:bg-white"
                 >
                   <div className="flex items-center gap-3.5">
                     <div
@@ -207,20 +248,23 @@ export default function VerifiedCoopLoginPage() {
                       </p>
                     </div>
                   </div>
-                  <ArrowRight className="h-6 w-6 shrink-0 text-[#111111] transition group-hover:translate-x-0.5" />
+                  <ArrowRight className="h-6 w-6 shrink-0 text-[#111111]" />
                 </Link>
               ))}
             </div>
-
-            <p className="mt-6 flex items-center justify-center gap-1.5 text-sm font-semibold text-neutral-700">
-              <ShieldCheck className="h-4 w-4 text-[#14532D]" />
-              <span>Powered by SahakariShield</span>
-            </p>
           </div>
         </div>
       </div>
     );
   }
+
+  const getDestinationForRole = (role: UserRole): string => {
+    if (role === "ASC_AUDITOR") return "/auditor";
+    if (role === "DEPOSITOR") return "/member";
+    if (role === "TELLER") return "/teller";
+    if (role === "AAMA_ADMIN") return "/aama";
+    return "/manager";
+  };
 
   const performLogin = async (
     identifier: string,
@@ -233,11 +277,7 @@ export default function VerifiedCoopLoginPage() {
     const targetCoop =
       (persona ? getVerifiedCoop(persona.coop_slug) : coop) || coop;
 
-    const emailToSend =
-      persona?.email ||
-      (identifier.includes("@")
-        ? identifier
-        : "sita.tamang@example.com.np");
+    const cleanId = identifier.trim();
 
     const res = await apiFetch<{
       access_token: string;
@@ -247,8 +287,8 @@ export default function VerifiedCoopLoginPage() {
     }>("/auth/login", {
       method: "POST",
       body: JSON.stringify({
-        email: emailToSend,
-        phone: identifier,
+        phone: cleanId,
+        email: persona?.email || (cleanId.includes("@") ? cleanId : undefined),
         password: pwd,
         coop_id: targetCoop.coop_id,
       }),
@@ -263,49 +303,89 @@ export default function VerifiedCoopLoginPage() {
         coop_slug: targetCoop.slug,
         coop_name: targetCoop.name_en,
         coop_name_ne: targetCoop.name_ne,
-        user_name: res.data.user_name || persona?.name_en || "Sita Tamang",
-        user_name_ne: persona?.name_ne || "सीता तामाङ",
-        phone: persona?.phone || identifier || "9841203040",
-        email: emailToSend,
+        user_name: res.data.user_name || persona?.name_en || "Member",
+        user_name_ne: persona?.name_ne || res.data.user_name || "सदस्य",
+        phone: persona?.phone || cleanId,
+        email: persona?.email || "",
       });
-
-      const dest =
-        role === "ASC_AUDITOR"
-          ? "/auditor"
-          : role === "DEPOSITOR"
-          ? "/member"
-          : "/manager";
-      router.push(dest);
+      router.push(getDestinationForRole(role));
       return;
     }
 
-    // Seamless offline demo login when backend isn't running yet
+    // Offline Fixed-Credential & Registered-User Verification
     if (res.status === 0) {
-      const fallbackRole: UserRole =
-        persona?.role ||
-        (targetCoop.slug === "patan-aama-12" ? "AAMA_ADMIN" : "DEPOSITOR");
+      if (persona) {
+        setAuth({
+          token: `demo-jwt-${persona.role.toLowerCase()}`,
+          role: persona.role,
+          coop_id: targetCoop.coop_id,
+          coop_slug: targetCoop.slug,
+          coop_name: targetCoop.name_en,
+          coop_name_ne: targetCoop.name_ne,
+          user_name: persona.name_en,
+          user_name_ne: persona.name_ne,
+          phone: persona.phone,
+          email: persona.email,
+        });
+        router.push(persona.redirect);
+        return;
+      }
 
-      setAuth({
-        token: `demo-jwt-${fallbackRole.toLowerCase()}`,
-        role: fallbackRole,
-        coop_id: targetCoop.coop_id,
-        coop_slug: targetCoop.slug,
-        coop_name: targetCoop.name_en,
-        coop_name_ne: targetCoop.name_ne,
-        user_name: persona?.name_en || "Sita Tamang",
-        user_name_ne: persona?.name_ne || "सीता तामाङ",
-        phone: persona?.phone || identifier || "9841203040",
-        email: emailToSend,
-      });
+      // Check fixed demo accounts
+      const matchedDemo = DEMO_PERSONAS.find(
+        (p) =>
+          (p.phone === cleanId || p.email.toLowerCase() === cleanId.toLowerCase()) &&
+          p.password === pwd
+      );
 
-      const dest =
-        persona?.redirect ||
-        (fallbackRole === "ASC_AUDITOR"
-          ? "/auditor"
-          : fallbackRole === "DEPOSITOR"
-          ? "/member"
-          : "/manager");
-      router.push(dest);
+      if (matchedDemo) {
+        const demoCoop = getVerifiedCoop(matchedDemo.coop_slug) || coop;
+        setAuth({
+          token: `demo-jwt-${matchedDemo.role.toLowerCase()}`,
+          role: matchedDemo.role,
+          coop_id: demoCoop.coop_id,
+          coop_slug: demoCoop.slug,
+          coop_name: demoCoop.name_en,
+          coop_name_ne: demoCoop.name_ne,
+          user_name: matchedDemo.name_en,
+          user_name_ne: matchedDemo.name_ne,
+          phone: matchedDemo.phone,
+          email: matchedDemo.email,
+        });
+        router.push(matchedDemo.redirect);
+        return;
+      }
+
+      // Check locally signed-up users
+      const registered = getLocalRegisteredUsers().find(
+        (u) => u.phone === cleanId && u.password === pwd
+      );
+
+      if (registered) {
+        const regCoop = getVerifiedCoop(registered.coop_slug) || coop;
+        setAuth({
+          token: `local-jwt-${registered.member_id}`,
+          role: registered.role,
+          coop_id: regCoop.coop_id,
+          coop_slug: regCoop.slug,
+          coop_name: regCoop.name_en,
+          coop_name_ne: regCoop.name_ne,
+          user_name: registered.name_en,
+          user_name_ne: registered.name_ne,
+          phone: registered.phone,
+          email: "",
+        });
+        router.push(getDestinationForRole(registered.role));
+        return;
+      }
+
+      setError(
+        t(
+          "फोन नं. वा पासवर्ड मिलेन। डेमो पासवर्ड '123456' प्रयोग गर्नुहोस् वा नयाँ खाता खोल्नुहोस्।",
+          "Invalid phone number or password. Use demo password '123456' or create a new account in Sign Up."
+        )
+      );
+      setLoading(null);
       return;
     }
 
@@ -313,23 +393,111 @@ export default function VerifiedCoopLoginPage() {
       res.error ||
         t(
           "फोन नं. वा पासवर्ड मिलेन। कृपया पुनः जाँच गरी प्रयास गर्नुहोस्।",
-          "Phone number or password did not match. Please check and try again."
+          "Phone number or password did not match."
         )
     );
     setLoading(null);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    performLogin(phoneOrId.trim(), password);
+    performLogin(phoneOrId, password);
+  };
+
+  const handleSignUpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    const cleanPhone = signupPhone.replace(/\D/g, "");
+    const isNepalMobile = /^(98|97)\d{8}$/.test(cleanPhone);
+
+    if (!isNepalMobile) {
+      setError(
+        t(
+          "कृपया १० अङ्कको नेपाली मोबाइल नम्बर लेख्नुहोस् (जस्तै: 9841XXXXXX वा 97XXXXXXXX)।",
+          "Please enter a valid 10-digit Nepal mobile number starting with 98 or 97 (e.g. 9841234567)."
+        )
+      );
+      return;
+    }
+
+    if (signupPassword.length < 6) {
+      setError(
+        t(
+          "पासवर्ड कम्तीमा ६ अक्षरको हुनुपर्छ।",
+          "Password must be at least 6 characters."
+        )
+      );
+      return;
+    }
+
+    const existingDemo = DEMO_PERSONAS.some((p) => p.phone === cleanPhone);
+    const existingLocal = getLocalRegisteredUsers().some(
+      (u) => u.phone === cleanPhone
+    );
+    if (existingDemo || existingLocal) {
+      setError(
+        t(
+          "यो फोन नम्बर पहिले नै दर्ता भइसकेको छ। कृपया लग-इन गर्नुहोस्।",
+          "This phone number is already registered. Please switch to Sign In."
+        )
+      );
+      return;
+    }
+
+    setLoading("SIGNUP");
+
+    const targetSlug =
+      signupRole === "AAMA_ADMIN" ? "patan-aama-12" : coop.slug;
+    const targetCoop = getVerifiedCoop(targetSlug) || coop;
+
+    await apiFetch("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        full_name: fullName.trim(),
+        phone: cleanPhone,
+        password: signupPassword,
+        coop_id: targetCoop.coop_id,
+        role: signupRole,
+      }),
+    });
+
+    const newUser: LocalRegisteredUser = {
+      member_id: `M${Math.floor(1000 + Math.random() * 8999)}`,
+      name_en: fullName.trim(),
+      name_ne: fullName.trim(),
+      phone: cleanPhone,
+      password: signupPassword,
+      role: signupRole,
+      coop_slug: targetCoop.slug,
+    };
+
+    const current = getLocalRegisteredUsers();
+    localStorage.setItem(
+      REGISTERED_USERS_KEY,
+      JSON.stringify([newUser, ...current])
+    );
+
+    setAuth({
+      token: `local-jwt-${newUser.member_id}`,
+      role: newUser.role,
+      coop_id: targetCoop.coop_id,
+      coop_slug: targetCoop.slug,
+      coop_name: targetCoop.name_en,
+      coop_name_ne: targetCoop.name_ne,
+      user_name: newUser.name_en,
+      user_name_ne: newUser.name_ne,
+      phone: newUser.phone,
+      email: "",
+    });
+
+    router.push(getDestinationForRole(newUser.role));
   };
 
   return (
     <div className="min-h-screen bg-[#F5F5F0] px-4 py-6 sm:px-6">
       <div className="mx-auto max-w-4xl space-y-6">
-        {/* TOP HEADER — Crisp Black Text, High-Contrast Controls */}
         <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 border-neutral-300 bg-white px-5 py-3.5 shadow-2xs">
-          {/* Date/Time */}
           <div className="min-w-[150px]">
             <p className="text-sm font-bold text-[#111111]">{dt.dateStr}</p>
             <p className="text-xs font-semibold text-neutral-700">
@@ -337,7 +505,6 @@ export default function VerifiedCoopLoginPage() {
             </p>
           </div>
 
-          {/* Language Toggle */}
           <div className="inline-flex items-center rounded-full border-2 border-neutral-400 bg-neutral-100 p-1 text-sm font-bold">
             <button
               type="button"
@@ -363,7 +530,6 @@ export default function VerifiedCoopLoginPage() {
             </button>
           </div>
 
-          {/* Cooperative Logo Emblem */}
           <div className="flex items-center gap-2.5">
             <span className="hidden text-sm font-bold text-[#111111] sm:inline">
               {lang === "ne" ? coop.short_ne : coop.short_en}
@@ -376,9 +542,7 @@ export default function VerifiedCoopLoginPage() {
           </div>
         </header>
 
-        {/* MAIN LOGIN CARD — Accessible for Elderly & Color-Blind Users */}
         <main className="mx-auto max-w-xl rounded-3xl border-2 border-neutral-300 bg-white p-6 shadow-sm sm:p-10">
-          {/* Cooperative Name + Powered by SahakariShield */}
           <div className="text-center">
             <h1 className="text-2xl font-extrabold tracking-tight text-[#111111] sm:text-3xl">
               {lang === "ne" ? coop.name_ne : coop.name_en}
@@ -393,98 +557,219 @@ export default function VerifiedCoopLoginPage() {
             </p>
           </div>
 
-          {/* Warm, High-Contrast Namaste Box */}
-          <div
-            className={`my-7 rounded-2xl border-2 px-5 py-4 text-center ${coop.theme.softBg} ${coop.theme.softBorder}`}
-          >
-            <p className="text-2xl font-extrabold text-[#111111]">
-              {t("नमस्ते !", "Namaste!")}
-            </p>
-            <p className="mt-1 text-base font-medium text-neutral-800">
-              {t(
-                "आफ्नो बचत र हिसाब हेर्न तल विवरण भर्नुहोस्",
-                "Enter your details below to view your savings"
-              )}
-            </p>
+          {/* LOGIN / SIGN-UP MODE SWITCH */}
+          <div className="my-6 grid grid-cols-2 gap-2 rounded-2xl border-2 border-neutral-300 bg-[#FAFAF8] p-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode("login");
+                setError(null);
+              }}
+              className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-extrabold transition ${
+                authMode === "login"
+                  ? `${coop.theme.primaryBg} text-white`
+                  : "text-[#111111] hover:bg-white"
+              }`}
+            >
+              <LogIn className="h-4 w-4" />
+              {t("लग-इन (Sign In)", "Sign In")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode("signup");
+                setError(null);
+              }}
+              className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-extrabold transition ${
+                authMode === "signup"
+                  ? `${coop.theme.primaryBg} text-white`
+                  : "text-[#111111] hover:bg-white"
+              }`}
+            >
+              <UserPlus className="h-4 w-4" />
+              {t("नयाँ खाता (Sign Up)", "Sign Up")}
+            </button>
           </div>
 
-          {/* Clean Form (No OTP, Crisp Black Text & Visible Borders) */}
-          <form onSubmit={handleSubmit} className="space-y-5">
-            <div>
-              <label
-                htmlFor="member-phone"
-                className="mb-1.5 block text-base font-bold text-[#111111]"
+          {authMode === "login" ? (
+            <form onSubmit={handleLoginSubmit} className="space-y-5">
+              <div>
+                <label
+                  htmlFor="member-phone"
+                  className="mb-1.5 block text-base font-bold text-[#111111]"
+                >
+                  {t("फोन नं. (तपाईंको परिचय नं.)", "Phone Number (Member ID)")}
+                </label>
+                <div className="relative">
+                  <Phone className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-neutral-700" />
+                  <input
+                    id="member-phone"
+                    type="text"
+                    required
+                    value={phoneOrId}
+                    onChange={(e) => setPhoneOrId(e.target.value)}
+                    placeholder="9841203040"
+                    className="w-full rounded-xl border-2 border-neutral-500 bg-white py-3.5 pr-4 pl-12 text-base font-medium text-[#111111]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="member-password"
+                  className="mb-1.5 block text-base font-bold text-[#111111]"
+                >
+                  {t("पासवर्ड", "Password")}
+                </label>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-neutral-700" />
+                  <input
+                    id="member-password"
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="123456"
+                    className="w-full rounded-xl border-2 border-neutral-500 bg-white py-3.5 pr-4 pl-12 text-base font-medium text-[#111111]"
+                  />
+                </div>
+                <p className="mt-1.5 text-xs font-semibold text-neutral-700">
+                  {t(
+                    "डेमो खाता पासवर्ड: 123456 (वा तल छिटो डेमो कार्ड थिच्नुहोस्)",
+                    "Fixed demo password: 123456 (or use the 1-click Quick Demo Switcher below)"
+                  )}
+                </p>
+              </div>
+
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border-2 border-[#B91C1C] bg-[#FEF2F2] px-4 py-3 text-sm font-bold text-[#991B1B]"
+                >
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading !== null}
+                className={`flex w-full items-center justify-center gap-2 rounded-xl py-4 text-lg font-extrabold text-white transition disabled:opacity-60 ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
               >
-                {t("फोन नं. (तपाईंको परिचय नं.)", "Phone Number (Member ID)")}
-              </label>
-              <div className="relative">
-                <Phone className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-neutral-700" />
+                <span>
+                  {loading === "FORM"
+                    ? t("प्रवेश हुँदैछ...", "Signing in...")
+                    : t("अगाडि बढ्नुहोस्", "Continue")}
+                </span>
+                <ArrowRight className="h-5 w-5" />
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSignUpSubmit} className="space-y-4">
+              <div className="flex items-start gap-2 rounded-xl border-2 border-neutral-300 bg-[#FAFAF8] p-3 text-xs font-bold text-neutral-800">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#14532D]" />
+                <span>
+                  {t(
+                    "प्रोटोटाइप नोट: हाल SMS OTP बिना नै तुरुन्त नयाँ खाता खोल्न मिल्छ।",
+                    "Prototype Note: Instant registration without SMS OTP verification."
+                  )}
+                </span>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-bold text-[#111111]">
+                  {t("पूरा नाम *", "Full Name *")}
+                </label>
                 <input
-                  id="member-phone"
                   type="text"
                   required
-                  value={phoneOrId}
-                  onChange={(e) => setPhoneOrId(e.target.value)}
-                  placeholder={t(
-                    "यहाँ आफ्नो नं. लेख्नुहोस्",
-                    "Enter your phone number"
-                  )}
-                  className="w-full rounded-xl border-2 border-neutral-500 bg-white py-3.5 pr-4 pl-12 text-base font-medium text-[#111111] placeholder:text-neutral-600 transition focus:border-[#111111] focus:ring-4 focus:ring-[#0F4C5C]/20 focus:outline-none"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder={t("जस्तै: राधा शर्मा", "e.g. Radha Sharma")}
+                  className="w-full rounded-xl border-2 border-neutral-500 bg-white px-4 py-3 text-base font-medium text-[#111111]"
                 />
               </div>
-            </div>
 
-            <div>
-              <label
-                htmlFor="member-password"
-                className="mb-1.5 block text-base font-bold text-[#111111]"
-              >
-                {t("पासवर्ड", "Password")}
-              </label>
-              <div className="relative">
-                <Lock className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-neutral-700" />
+              <div>
+                <label className="mb-1 block text-sm font-bold text-[#111111]">
+                  {t(
+                    "नेपाली मोबाइल नम्बर (१० अङ्क) *",
+                    "Nepal Mobile Number (10 digits) *"
+                  )}
+                </label>
                 <input
-                  id="member-password"
+                  type="tel"
+                  required
+                  maxLength={10}
+                  value={signupPhone}
+                  onChange={(e) => setSignupPhone(e.target.value)}
+                  placeholder="9841234567"
+                  className="w-full rounded-xl border-2 border-neutral-500 bg-white px-4 py-3 font-mono text-base font-bold text-[#111111]"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-bold text-[#111111]">
+                  {t("खाताको प्रकार *", "Account Type *")}
+                </label>
+                <select
+                  value={signupRole}
+                  onChange={(e) =>
+                    setSignupRole(e.target.value as "DEPOSITOR" | "AAMA_ADMIN")
+                  }
+                  className="w-full rounded-xl border-2 border-neutral-500 bg-white px-4 py-3 text-sm font-bold text-[#111111]"
+                >
+                  <option value="DEPOSITOR">
+                    {t("सहकारी बचतकर्ता (Depositor)", "Cooperative Depositor")}
+                  </option>
+                  <option value="AAMA_ADMIN">
+                    {t("आमा समूह सदस्य (Aama Samuha)", "Aama Samuha Member")}
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-bold text-[#111111]">
+                  {t("पासवर्ड (कम्तीमा ६ अक्षर) *", "Password (min 6 chars) *")}
+                </label>
+                <input
                   type="password"
                   required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={t(
-                    "यहाँ आफ्नो पासवर्ड लेख्नुहोस्",
-                    "Enter your password"
-                  )}
-                  className="w-full rounded-xl border-2 border-neutral-500 bg-white py-3.5 pr-4 pl-12 text-base font-medium text-[#111111] placeholder:text-neutral-600 transition focus:border-[#111111] focus:ring-4 focus:ring-[#0F4C5C]/20 focus:outline-none"
+                  minLength={6}
+                  value={signupPassword}
+                  onChange={(e) => setSignupPassword(e.target.value)}
+                  placeholder="••••••"
+                  className="w-full rounded-xl border-2 border-neutral-500 bg-white px-4 py-3 text-base font-medium text-[#111111]"
                 />
               </div>
-            </div>
 
-            {/* Color-Blind Safe Error Alert: Deep Red + Thick Border + Warning Icon */}
-            {error && (
-              <div
-                role="alert"
-                className="flex items-start gap-2.5 rounded-xl border-2 border-[#B91C1C] bg-[#FEF2F2] px-4 py-3 text-sm font-bold text-[#991B1B]"
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border-2 border-[#B91C1C] bg-[#FEF2F2] px-4 py-3 text-sm font-bold text-[#991B1B]"
+                >
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading !== null}
+                className={`flex w-full items-center justify-center gap-2 rounded-xl py-4 text-lg font-extrabold text-white transition disabled:opacity-60 ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
               >
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading !== null}
-              className={`flex w-full items-center justify-center gap-2 rounded-xl py-4 text-lg font-extrabold text-white shadow-xs transition focus:ring-4 focus:ring-[#111111]/30 focus:outline-none disabled:opacity-60 ${coop.theme.primaryBg} ${coop.theme.primaryHover}`}
-            >
-              <span>
-                {loading === "FORM"
-                  ? t("प्रवेश हुँदैछ...", "Signing in...")
-                  : t("अगाडि बढ्नुहोस्", "Continue")}
-              </span>
-              <ArrowRight className="h-5 w-5" />
-            </button>
-          </form>
+                <UserPlus className="h-5 w-5" />
+                <span>
+                  {loading === "SIGNUP"
+                    ? t("खाता बन्दैछ...", "Creating account...")
+                    : t("खाता खोली प्रवेश गर्नुहोस्", "Create Account & Enter")}
+                </span>
+              </button>
+            </form>
+          )}
         </main>
 
-        {/* HIGH-CONTRAST 1-CLICK DEMO SWITCHER FOR JUDGES */}
+        {/* 1-CLICK QUICK DEMO SWITCHER (FIXED CREDENTIALS) */}
         <section className="rounded-3xl border-2 border-neutral-300 bg-white p-5">
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -494,7 +779,7 @@ export default function VerifiedCoopLoginPage() {
               </h2>
             </div>
             <span className="text-xs font-semibold text-neutral-700">
-              {t("एक क्लिकमा भूमिका परीक्षण गर्नुहोस्", "1-click access for judges")}
+              {t("सबै डेमो पासवर्ड: 123456", "All fixed demo passwords: 123456")}
             </span>
           </div>
 
@@ -508,16 +793,16 @@ export default function VerifiedCoopLoginPage() {
                   type="button"
                   disabled={loading !== null}
                   onClick={() =>
-                    performLogin(persona.phone, "demo-password", persona)
+                    performLogin(persona.phone, persona.password, persona)
                   }
-                  className="group flex flex-col justify-between rounded-2xl border-2 border-neutral-300 bg-[#FAFAF8] p-3.5 text-left transition hover:border-[#111111] hover:bg-white focus:ring-4 focus:ring-[#111111]/20 focus:outline-none disabled:opacity-50"
+                  className="group flex flex-col justify-between rounded-2xl border-2 border-neutral-300 bg-[#FAFAF8] p-3.5 text-left transition hover:border-[#111111] hover:bg-white disabled:opacity-50"
                 >
                   <div>
                     <div className="flex items-center justify-between">
                       <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-neutral-300 bg-white text-[#111111] transition group-hover:bg-[#14532D] group-hover:text-white">
                         <Icon className="h-4 w-4" />
                       </span>
-                      <ArrowRight className="h-4 w-4 text-neutral-700 transition group-hover:translate-x-0.5 group-hover:text-[#111111]" />
+                      <ArrowRight className="h-4 w-4 text-neutral-700" />
                     </div>
                     <p className="mt-2.5 text-sm font-extrabold text-[#111111]">
                       {lang === "ne" ? persona.label_ne : persona.label_en}
@@ -525,8 +810,11 @@ export default function VerifiedCoopLoginPage() {
                     <p className="text-xs font-semibold text-neutral-700">
                       {lang === "ne" ? persona.name_ne : persona.name_en}
                     </p>
+                    <p className="mt-0.5 font-mono text-[11px] font-bold text-neutral-600">
+                      {persona.phone}
+                    </p>
                   </div>
-                  <p className="mt-2.5 border-t border-neutral-300 pt-2 text-xs font-bold text-[#14532D]">
+                  <p className="mt-2 border-t border-neutral-300 pt-2 text-xs font-bold text-[#14532D]">
                     {isBusy
                       ? t("प्रवेश हुँदैछ...", "Entering...")
                       : lang === "ne"
