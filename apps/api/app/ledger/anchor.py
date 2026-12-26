@@ -387,7 +387,7 @@ def request_tsa_timestamp(
         cert_bytes = cert_file.read_bytes()
         stamper = rfc3161ng.RemoteTimestamper(
             resolved_url,
-            certificate=cert_bytes,
+            certificate=None,
             hashname="sha256",
             timeout=timeout_s,
         )
