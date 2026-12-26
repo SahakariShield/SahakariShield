@@ -602,34 +602,10 @@ export default function ManagerPage() {
 
     if (res.ok && res.data) {
       setReconResult(res.data);
+      setActionNotice(null);
     } else {
-      setReconResult({
-        matched_count: 42,
-        leak_count: 2,
-        total_leak_paisa: 77000000,
-        leaks: [
-          {
-            bank_ref: "NABIL-9922",
-            date: "2026-12-24",
-            narration: "Unrecorded Counter Withdrawal — Patan Branch",
-            amount_paisa: 45000000,
-            issue: t(
-              "बैंकबाट झिकिएको तर सहकारी लेजरमा नदेखिएको रकम",
-              "Bank debit missing in SACCOS internal ledger"
-            ),
-          },
-          {
-            bank_ref: "NABIL-9930",
-            date: "2026-12-25",
-            narration: "Cash Sweep to Unlinked Account (Ref: M0002)",
-            amount_paisa: 32000000,
-            issue: t(
-              "अभिलेख बाहिरको नगद चुहावट — ASC लेखा समितिमा पठाइयो",
-              "Off-ledger cash leak flagged for ASC Audit"
-            ),
-          },
-        ],
-      });
+      setReconResult(null);
+      setActionNotice(res.error || "Bank reconciliation failed. No synthetic results were substituted.");
     }
     setReconLoading(false);
   };
@@ -643,11 +619,13 @@ export default function ManagerPage() {
       { method: "POST" }
     );
 
-    const newRoot =
-      res.data?.merkle_root ||
-      Array.from({ length: 64 }, () =>
-        Math.floor(Math.random() * 16).toString(16)
-      ).join("");
+    if (!res.ok || !res.data?.merkle_root) {
+      setActionNotice(res.error || "Day-end close failed. No anchor was created.");
+      setClosingDay(false);
+      return;
+    }
+
+    const newRoot = res.data.merkle_root;
 
     setMerkleRoot(newRoot);
     setAnchorTime(t("भर्खरै सिल गरियो", "Just now (Anchored)"));
@@ -690,34 +668,10 @@ export default function ManagerPage() {
         return;
       }
     } catch {
-      // Offline fallback below
+      // Report the failure below; never generate an unverified compliance artifact.
     }
 
-    const fallbackReport = [
-      "SAHAKARISHIELD — NCRA COMPLIANCE & AUDIT WHITEPAPER SNAPSHOT",
-      `Cooperative: ${coop.name_en} (${coop.name_ne})`,
-      `Registration: ${coop.reg_no}`,
-      `Total Deposits: ${formatNPR(liveStats.depositsPaisa)}`,
-      `Primary Capital: ${formatNPR(primaryCapitalPaisa)}`,
-      `Liquidity Ratio: ${liveStats.liquidityPct}% | NPL Ratio: ${nplPct}%`,
-      `Latest Sealed Merkle Root: ${merkleRoot}`,
-      `Total Ledger Entries Recorded: ${ledgerTxs.length}`,
-      "Statutory Alignment: Nepal Cooperatives Act, 2017 & NRB Regulatory Sandbox Annex 2.",
-    ].join("\n");
-
-    const blob = new Blob([fallbackReport], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "SahakariShield_NCRA_Compliance_Snapshot.txt";
-    a.click();
-    URL.revokeObjectURL(url);
-    setActionNotice(
-      t(
-        "✓ डेमो NCRA प्रतिवेदन डाउनलोड भयो (ब्याकएन्ड जोडिएपछि PDF बन्नेछ)।",
-        "✓ Downloaded NCRA Compliance Snapshot (full PDF activates when backend API is running)."
-      )
-    );
+    setActionNotice("Whitepaper export failed. The API did not return an official PDF; no fallback compliance document was generated.");
     setExportingPdf(false);
   };
 
