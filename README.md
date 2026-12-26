@@ -44,12 +44,12 @@ Financial compliance cannot rely on probabilistic AI guesses. SahakariShield is 
             ▼                                                                   ▼
 ┌───────────────────────────────────────┐         ┌───────────────────────────────────────────┐
 │      LANE A: THE LAW                  │         │    LANE B: THE WATCH (Async / Human)      │
-│      [ZERO AI • DETERMINISTIC]        │         │    [GRAPH • ML • AI AUDIT ASSISTANT]      │
+│      [ZERO AI • DETERMINISTIC]        │         │    [GRAPH • ML • HUMAN REVIEW]      │
 ├───────────────────────────────────────┤         ├───────────────────────────────────────────┤
 │ • Pre-commit statutory gate           │         │ • Collusion & split-loan ring graph       │
 │ • 15% single-obligor cap              │         │ • Off-ledger bank statement reconciliation│
 │ • Director-guarantor ban              │         │ • Explainable anomaly scoring             │
-│ • Blocks invalid writes BEFORE commit │         │ • AI Audit Assistant & Pre-Deadline Sweep │
+│ • Blocks invalid writes BEFORE commit │         │ • Read-only pre-deadline review snapshot │
 │ • Every block cites the exact Act     │         │ • Audit Committee signs every verdict     │
 └───────────────────┬───────────────────┘         └─────────────────────┬─────────────────────┘
                     │                                                   │
@@ -74,7 +74,7 @@ Financial compliance cannot rely on probabilistic AI guesses. SahakariShield is 
    * a bank matcher pairs each bank-statement withdrawal with a ledger entry within a 2-day window, and any unmatched debit over NPR 10,000 raises an alert.
 
    Alerts are grouped into risk bands to avoid alert fatigue, then sent to the committee, whose signed verdict is written back into the ledger.
-5. **The AI Audit Assistant:** See below.
+5. **Audit review:** The API provides a read-only pre-deadline review snapshot. A conversational AI Audit Assistant is not implemented.
 
 ### Cryptographic Tamper Proofing
 
@@ -90,17 +90,9 @@ Even if a rogue DBA modifies historical rows *and* recomputes the internal hash 
 
 ---
 
-## 🤖 AI Audit Assistant: Grounded and Accountable
+## Current audit-review capabilities
 
-The assistant is deliberately narrow. It speeds up audit work without ever deciding anything.
-
-* **Pre-Deadline Sweep:** Before a filing deadline (for example Dec 28 or the monthly return), one run lists every violation, legacy excess deposit, unmatched bank debit and open alert, so problems are fixed *before* the filing.
-* **Plain-language queries:** Auditors can ask questions such as "Why was this loan flagged?" and receive a summary that cites the exact ledger entry and rule code.
-* **Guardrails:**
-  * It only chooses which deterministic tool to call and phrases the result. **Every number comes from SQL/JSON tools, never from the model.**
-  * It is **read-only**: no write access, no raw SQL, no fund actions.
-  * Each answer shows the tool calls behind it, so every step can be checked.
-  * A human committee still signs every high-risk verdict.
+The API exposes a read-only pre-deadline review snapshot and ASC alert, graph, and signed-verdict workflows. It does **not** currently provide a conversational AI Audit Assistant, natural-language audit queries, or a read-only MCP server. Those remain roadmap items; do not treat the review snapshot as an autonomous sweep.
 
 ---
 
@@ -121,7 +113,7 @@ The assistant is deliberately narrow. It speeds up audit work without ever decid
    * Uploads periodic bank statements for automated off-ledger cash reconciliation.
 2. **Auditor / Committee Console (Oversight + AI Assistant)**
    * Inspects **Lane B** alerts (collusion ring graphs, anomaly explanations, bank mismatches) and verifies **RFC 3161 Merkle integrity**.
-   * Uses the **AI Audit Assistant** to query logs and run the Pre-Deadline Sweep, strictly grounded in pre-computed metrics.
+   * Uses the read-only pre-deadline review snapshot and reviews ASC alerts; natural-language AI audit queries are not implemented.
    * Signs verdicts and generates a **Certified Audit Report (PDF/JSON)** for regulatory filings and member disclosure.
 3. **Member Transparency Portal (Depositor View)**
    * Shows the cooperative's **Total Capital Fund**, **Capital Income vs. Expenses**, **Fund Utilization Breakdown** (liquid cash reserves, productive loans, regular loans, investments) and each depositor's **pro-rata pool exposure**, without exposing private borrower identities.
@@ -129,18 +121,9 @@ The assistant is deliberately narrow. It speeds up audit work without ever decid
 
 ---
 
-## 📊 Reproducible Live Demo Benchmarks
+## Reproducible verification benchmark
 
-All benchmarks run on a deterministic seeded synthetic dataset (**200-member SACCOS, 466 loans**) with planted attacks:
-
-| Attack / Scenario | Engine Layer | Live Result |
-| :--- | :--- | :--- |
-| **Rogue DBA Rewrite (25,001 rows)** | Merkle Root + RFC 3161 | Caught via external timestamp root mismatch |
-| **Off-Ledger Bank Cash Withdrawal** | Bank-to-Ledger Matcher | **`NPR 18.5L`** unrecorded debit flagged; **`50/50`** legitimate payouts matched (**`0`** false alarms) |
-| **Director Split-Loan Nominee Ring** | Graph Traversal (Lane B) | **`13-node`** collusion ring exposed, totaling **`23.04%`** of capital (vs. **`15%`** legal cap) |
-| **Fraudulent Loan Anomaly Detection** | Explainable ML (Lane B) | **`16/16`** fraud loans detected at **`0.44%`** false positive rate; every alert explained |
-
-> Benchmarks use synthetic data and are not claims about real cooperatives.
+Run `cd apps/api && pytest -q tests/test_benchmarks.py -s` to measure verification of a 200-entry daily anchor on the current machine. The test checks correctness and enforces a broad 1-second ceiling; it prints the measured runtime. This is a local micro-benchmark, not a production throughput claim. The previously listed fraud-detection, collusion-ring, false-positive, 25,001-row tamper, and bank-match figures are withdrawn because their reproducible benchmark artifacts are not in this repository.
 
 ---
 
@@ -176,7 +159,7 @@ All benchmarks run on a deterministic seeded synthetic dataset (**200-member SAC
 
 The current API branch includes organization-isolated PostgreSQL provisioning, role-based authentication, deterministic transaction checks, hash-chained ledger writes, member exposure and credit indicators, Niural proof verification, bank CSV reconciliation, ASC alert/graph services, signed human verdicts, and a read-only pre-deadline review snapshot.
 
-The following README architecture items are **not yet implemented or production-wired**: external RFC 3161 timestamping, scheduled IsolationForest anomaly scoring, the AI Audit Assistant/read-only MCP server, and the Next.js portals. Daily Merkle roots, local hash-only anchors, optional Ed25519-signed anchors, and public receipt proofs are now implemented in the API. The `apps/web` directory remains a frontend integration target. Do not treat the synthetic demo seed or draft regulatory exports as a production compliance certification.
+The following items are **not yet implemented or production-wired**: external RFC 3161 timestamping, scheduled IsolationForest anomaly scoring, the conversational AI Audit Assistant/read-only MCP server, and full production integration of the Next.js portals. Daily Merkle roots, local hash-only anchors, optional Ed25519-signed anchors, and public receipt proofs are now implemented in the API. The `apps/web` directory remains a frontend integration target. Do not treat the synthetic demo seed or draft regulatory exports as a production compliance certification.
 
 ### Roadmap (beyond Hack-A-Week)
 
