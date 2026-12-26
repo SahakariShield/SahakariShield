@@ -7,12 +7,13 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from alembic import command
 from alembic.config import Config
 from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from alembic import command
 
 CORE_DATABASE_URL = os.getenv("CORE_DATABASE_URL", "postgresql+asyncpg://sahakari_app:sahakari_app_dev_password@localhost:5432/sahakarishield_core")
 ADMIN_DATABASE_URL = os.getenv("POSTGRES_ADMIN_URL", "postgresql+asyncpg://sahakari_admin:local_admin_password_change_me@localhost:5432/postgres")
@@ -146,6 +147,9 @@ async def provision_organization(
         api_root = Path(__file__).resolve().parents[2]
         cfg = Config(str(api_root / "alembic.ini"))
         cfg.set_main_option("sqlalchemy.url", make_url(ADMIN_DATABASE_URL).set(database=db_name).render_as_string(hide_password=False).replace("%", "%%"))
+        # Prevent env.py from replacing this per-tenant admin URL with the
+        # process-wide MIGRATION_DATABASE_URL used for the shared bootstrap DB.
+        cfg.attributes["tenant_provisioning"] = True
         await asyncio.to_thread(command.upgrade, cfg, "head")
 
         tenant_engine = create_async_engine(tenant_url(db_name))

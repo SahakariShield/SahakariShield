@@ -330,3 +330,7 @@ docker compose logs -f api
 ```
 
 The API container applies Alembic migrations on startup. Migration `0003_statutory_gate` adds handoff fields, tenant-level unique indexes, loan tenure, payroll employer metadata, and ledger write restrictions. For a lean Docker build, `apps/api/.dockerignore` excludes the local virtual environment and test caches.
+
+## Backend implementation and setup
+
+The backend architecture, tenant database model, API contracts, migration instructions, verification status and known deployment limitations are documented in [apps/api/README.md](apps/api/README.md).

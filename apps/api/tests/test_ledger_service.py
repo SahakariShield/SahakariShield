@@ -25,7 +25,7 @@ async def test_deposit_commit_updates_member_savings_and_appends_ledger(monkeypa
     member = SimpleNamespace(regular_savings_paisa=100)
     coop = SimpleNamespace(day_end_closed_date=None)
     maker = SimpleNamespace(user_id=maker_id)
-    db = _session_with_results(coop, maker, None, member)
+    db = _session_with_results(None, coop, maker, None, member)
     monkeypatch.setattr(service, "set_tenant_context", AsyncMock())
     monkeypatch.setattr(
         service,
@@ -51,6 +51,7 @@ async def test_deposit_commit_updates_member_savings_and_appends_ledger(monkeypa
     appended = db.add.call_args.args[0]
     assert isinstance(appended, LedgerEntry)
     assert appended.amount_paisa == 25
+    assert appended.hash_version == "v2-expanded"
 
 
 @pytest.mark.asyncio
@@ -59,7 +60,7 @@ async def test_withdrawal_cannot_overdraw_member_savings(monkeypatch):
     member = SimpleNamespace(regular_savings_paisa=10)
     coop = SimpleNamespace(day_end_closed_date=None)
     maker = SimpleNamespace(user_id=maker_id)
-    db = _session_with_results(coop, maker, None, member)
+    db = _session_with_results(None, coop, maker, None, member)
     monkeypatch.setattr(service, "set_tenant_context", AsyncMock())
     monkeypatch.setattr(
         service,

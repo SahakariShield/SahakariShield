@@ -13,10 +13,11 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.rls import set_tenant_context
+from app.ledger.versioned_hash import HASH_VERSION_V2, compute_expanded_hash
 from app.models import Cooperative, LedgerEntry, Loan, Member, User
 from app.policy.engine import validate_transaction
 
@@ -26,6 +27,15 @@ async def append_entry(
 ) -> dict[str, Any]:
     coop_id: UUID = user["coop_id"]
     await set_tenant_context(db, coop_id)
+    # Serialize financial appends against day-end sealing for this cooperative.
+    await db.execute(
+        text(
+            "SELECT pg_advisory_xact_lock("
+            "CAST(hashtext('sahakari:ledger:' || CAST(:coop_id AS text)) AS bigint)"
+            ")"
+        ),
+        {"coop_id": str(coop_id)},
+    )
     coop = (
         await db.execute(
             select(Cooperative).where(Cooperative.coop_id == coop_id).with_for_update()
@@ -147,7 +157,7 @@ async def append_entry(
         "payload_json": payload,
         "prev_hash": last.entry_hash if last else None,
     }
-    entry_hash = hashlib.sha256(rfc8785.dumps(material)).hexdigest()
+    entry_hash = compute_expanded_hash(material)
     entry = LedgerEntry(
         ledger_id=ledger_id,
         coop_id=coop_id,
@@ -162,6 +172,7 @@ async def append_entry(
         payload_json=payload,
         prev_hash=material["prev_hash"],
         entry_hash=entry_hash,
+        hash_version=HASH_VERSION_V2,
         transaction_id=transaction_id,
         reference_no=reference_no,
         purpose=purpose,

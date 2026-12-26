@@ -39,8 +39,15 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .canonical import assert_no_floats, canonical_dumps
-from .merkle_v1 import merkle_root
 from .crypto_errors import CooperativeNotFoundError, LedgerError
+from .merkle import build_proof
+
+
+def merkle_root(entry_hashes: list[str]) -> str:
+    """Use the receipt API Merkle format so anchors and proofs share one root."""
+    if not entry_hashes:
+        raise ValueError("Cannot anchor an empty business day")
+    return str(build_proof(entry_hashes, 0)["root"])
 
 logger = logging.getLogger(__name__)
 
@@ -442,7 +449,17 @@ async def close_business_day(
             "pass a fresh AsyncSession with no active transaction."
         )
 
-    private_key = load_ed25519_private_key(private_key_path)
+    production = os.getenv("APP_ENV", "development").lower() == "production"
+    configured_private_key = private_key_path or os.getenv("SAHAKARI_CHECKPOINT_PRIVKEY_PATH")
+    if production and configured_private_key is None:
+        raise AnchorKeyError(
+            "Production day-end requires SAHAKARI_CHECKPOINT_PRIVKEY_PATH; demo keys are not allowed."
+        )
+    if production and not os.getenv("SAHAKARI_CHECKPOINT_PUBKEY_PATH"):
+        raise AnchorKeyError(
+            "Production day-end requires SAHAKARI_CHECKPOINT_PUBKEY_PATH; demo keys are not allowed."
+        )
+    private_key = load_ed25519_private_key(configured_private_key)
     coop_id_str = str(coop_id)
 
     async with session.begin():
@@ -548,36 +565,46 @@ async def close_business_day(
                 allow_external_tsa=allow_external_tsa,
             )
 
+        if production and tsa_res.provider != PROVIDER_RFC3161_TSA:
+            raise AnchorKeyError(
+                "Production day-end requires a verified external RFC 3161 timestamp; "
+                f"TSA fallback was: {tsa_res.fallback_reason or 'unknown reason'}"
+            )
+
         anchor_id = uuid4()
         anchored_at = datetime.now(timezone.utc)
+        tsa_token_b64 = (
+            base64.b64encode(tsa_res.tsa_token_der).decode("ascii")
+            if tsa_res.tsa_token_der is not None
+            else None
+        )
 
         # 8. Insert immutable Merkle anchor checkpoint
         await session.execute(
             text(
                 "INSERT INTO merkle_anchors ("
-                "  anchor_id, coop_id, batch_date, from_seq, to_seq, entry_count, "
-                "  merkle_root_hex, anchor_provider, ed25519_sig_b64, tsa_token_der, "
-                "  tsa_url, closed_by_user_id, anchored_at"
+                "  anchor_id, coop_id, batch_date, seq_from, seq_to, leaf_count, "
+                "  merkle_root_hex, ed25519_sig_hex, witness_type, witness_token_b64, "
+                "  anchored_by, created_at"
                 ") VALUES ("
-                "  :anchor_id, :coop_id, :batch_date, :from_seq, :to_seq, :entry_count, "
-                "  :merkle_root_hex, :anchor_provider, :ed25519_sig_b64, :tsa_token_der, "
-                "  :tsa_url, :closed_by_user_id, :anchored_at"
+                "  :anchor_id, :coop_id, :batch_date, :seq_from, :seq_to, :leaf_count, "
+                "  :merkle_root_hex, :ed25519_sig_hex, :witness_type, :witness_token_b64, "
+                "  :anchored_by, :created_at"
                 ")"
             ),
             {
                 "anchor_id": anchor_id,
                 "coop_id": coop_id,
                 "batch_date": batch_date,
-                "from_seq": from_seq,
-                "to_seq": to_seq,
-                "entry_count": entry_count,
+                "seq_from": from_seq,
+                "seq_to": to_seq,
+                "leaf_count": entry_count,
                 "merkle_root_hex": root_hex,
-                "anchor_provider": tsa_res.provider,
-                "ed25519_sig_b64": sig_b64,
-                "tsa_token_der": tsa_res.tsa_token_der,
-                "tsa_url": tsa_res.tsa_url,
-                "closed_by_user_id": closed_by_user_id,
-                "anchored_at": anchored_at,
+                "ed25519_sig_hex": sig_bytes.hex(),
+                "witness_type": tsa_res.provider,
+                "witness_token_b64": tsa_token_b64,
+                "anchored_by": closed_by_user_id,
+                "created_at": anchored_at,
             },
         )
 

@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_roles
 from app.core.db import get_db
+from app.intelligence.worker import run_tier2_scan
 from app.ledger.service import append_entry
-from app.policy.engine import validate_transaction
 from app.models import LedgerEntry
+from app.policy.engine import validate_transaction
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
 
@@ -114,6 +115,7 @@ async def validate(
 @router.post("/commit")
 async def commit(
     payload: Tx,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(require_roles(["TELLER", "MANAGER", "AAMA_ADMIN"])),
     db: AsyncSession = Depends(get_db),
 ):
@@ -135,4 +137,6 @@ async def commit(
             return JSONResponse(status_code=422, content=_blocked_response(exc.detail))
         raise
     await db.commit()
+    if payload.entry_type in {"LOAN_DISBURSEMENT", "LOAN_REPAYMENT"}:
+        background_tasks.add_task(run_tier2_scan, str(user["coop_id"]), result["ledger_id"])
     return result

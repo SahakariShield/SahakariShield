@@ -1,7 +1,9 @@
 """Ledger verification, day-end Merkle anchoring, and safe demo tamper controls."""
+import base64
 import hashlib
 import os
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 
 import rfc8785
@@ -13,7 +15,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.auth import require_roles
 from app.core.db import get_db
 from app.core.rls import set_tenant_context
+from app.ledger.anchor import (
+    DEFAULT_FREETSA_CACERT_PATH,
+    AnchorAlreadyClosedError,
+    AnchorKeyError,
+    EmptyBusinessDayError,
+    build_anchor_message,
+    close_business_day,
+    load_ed25519_public_key,
+    verify_ed25519,
+)
 from app.ledger.merkle import build_proof
+from app.ledger.verify import _verify_tsa_token
+from app.ledger.versioned_hash import HASH_VERSION_V2, compute_expanded_hash
 from app.models import LedgerEntry, MerkleAnchor
 
 router = APIRouter(tags=["ledger audit"])
@@ -84,7 +98,17 @@ async def _verify_chain(db: AsyncSession, coop_id) -> dict[str, Any]:
                 "broken_seq_no": entry.seq_no,
                 "reason": "Ledger sequence or previous-hash link is broken",
             }
-        calculated = hashlib.sha256(rfc8785.dumps(_entry_material(entry))).hexdigest()
+        material = _entry_material(entry)
+        if getattr(entry, "hash_version", "legacy-v1") == HASH_VERSION_V2:
+            calculated = compute_expanded_hash(material)
+        elif getattr(entry, "hash_version", "legacy-v1") == "legacy-v1":
+            calculated = hashlib.sha256(rfc8785.dumps(material)).hexdigest()
+        else:
+            return {
+                "status": "TAMPERED",
+                "broken_seq_no": entry.seq_no,
+                "reason": f"Unsupported ledger hash version: {entry.hash_version}",
+            }
         if calculated != entry.entry_hash:
             return {
                 "status": "TAMPERED",
@@ -99,22 +123,71 @@ async def _verify_chain(db: AsyncSession, coop_id) -> dict[str, Any]:
             select(MerkleAnchor).where(MerkleAnchor.coop_id == coop_id)
         )
     ).scalars().all()
+    anchor_warnings = []
     for anchor in anchors:
         batch = await _load_entries(db, coop_id, batch_date=anchor.batch_date)
         hashes = [row.entry_hash for row in batch]
-        if len(hashes) != anchor.leaf_count or _merkle_root(hashes) != anchor.merkle_root_hex:
+        root = _merkle_root(hashes) if hashes else ""
+        if len(hashes) != anchor.leaf_count or root != anchor.merkle_root_hex:
             return {
                 "status": "TAMPERED",
                 "broken_seq_no": anchor.seq_from or None,
                 "reason": f"Merkle anchor mismatch for {anchor.batch_date.isoformat()}",
             }
+
+        # New anchors use the domain-separated Ed25519 signature contract. Older
+        # LOCAL_HASH_ONLY / ED25519 records predate this contract and remain readable.
+        if anchor.witness_type in {"RFC3161_TSA", "LOCAL_DEV_KEY"}:
+            try:
+                message = build_anchor_message(
+                    coop_id=coop_id,
+                    batch_date=anchor.batch_date,
+                    from_seq=anchor.seq_from,
+                    to_seq=anchor.seq_to,
+                    entry_count=anchor.leaf_count,
+                    merkle_root_hex=root,
+                )
+                public_key = load_ed25519_public_key(
+                    os.getenv("SAHAKARI_CHECKPOINT_PUBKEY_PATH")
+                )
+                signature = bytes.fromhex(anchor.ed25519_sig_hex)
+                if not verify_ed25519(public_key, message, signature):
+                    raise ValueError("Ed25519 anchor signature is invalid")
+                if anchor.witness_type == "RFC3161_TSA":
+                    if not anchor.witness_token_b64:
+                        raise ValueError("RFC 3161 token is missing")
+                    cert_path = os.getenv("SAHAKARI_FREETSA_CACERT_PATH") or str(
+                        DEFAULT_FREETSA_CACERT_PATH
+                    )
+                    certificate = Path(cert_path)
+                    if not certificate.is_file():
+                        raise ValueError("Pinned RFC 3161 TSA certificate is missing")
+                    token = base64.b64decode(anchor.witness_token_b64, validate=True)
+                    _verify_tsa_token(token, certificate.read_bytes(), message)
+                else:
+                    anchor_warnings.append(
+                        f"Anchor for {anchor.batch_date.isoformat()} uses LOCAL_DEV_KEY; "
+                        "external timestamp proof is not present."
+                    )
+            except Exception as exc:  # noqa: BLE001 - verification must fail closed
+                return {
+                    "status": "TAMPERED",
+                    "broken_seq_no": anchor.seq_from or None,
+                    "reason": f"Cryptographic anchor verification failed for "
+                    f"{anchor.batch_date.isoformat()}: {type(exc).__name__}: {exc}",
+                }
+        else:
+            anchor_warnings.append(
+                f"Legacy anchor for {anchor.batch_date.isoformat()} uses "
+                f"{anchor.witness_type}; signature is not covered by the v1 anchor verifier."
+            )
     if DEMO_TAMPER_ACTIVE:
         return {
             "status": "TAMPERED",
             "broken_seq_no": entries[-1].seq_no if entries else None,
             "reason": "Demo DBA tamper simulation is active; no ledger rows were modified",
         }
-    return {"status": "VERIFIED", "entries_checked": len(entries), "anchors_checked": len(anchors)}
+    return {"status": "VERIFIED", "entries_checked": len(entries), "anchors_checked": len(anchors), "warnings": anchor_warnings}
 
 
 @router.post("/audit/day-end-close")
@@ -123,57 +196,35 @@ async def day_end_close(
     user: dict = Depends(require_roles(["MANAGER"])),
     db: AsyncSession = Depends(get_db),
 ):
-    await set_tenant_context(db, user["coop_id"])
     batch_date = (payload.batch_date if payload else None) or datetime.now(UTC).date()
-    existing = (
-        await db.execute(
-            select(MerkleAnchor).where(
-                MerkleAnchor.coop_id == user["coop_id"],
-                MerkleAnchor.batch_date == batch_date,
-            )
-        )
-    ).scalar_one_or_none()
-    if existing is not None:
-        raise HTTPException(409, "Day-end close already exists for this date")
-
-    entries = await _load_entries(db, user["coop_id"], batch_date=batch_date)
-    hashes = [entry.entry_hash for entry in entries]
-    root = _merkle_root(hashes)
-    signature_hex = ""
-    witness_type = "LOCAL_HASH_ONLY"
-    private_key_pem = os.getenv("LEDGER_ED25519_PRIVATE_KEY")
-    if private_key_pem:
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-        try:
-            private_key = serialization.load_pem_private_key(
-                private_key_pem.encode("utf-8"), password=None
-            )
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(503, "LEDGER_ED25519_PRIVATE_KEY is invalid") from exc
-        if not isinstance(private_key, Ed25519PrivateKey):
-            raise HTTPException(503, "LEDGER_ED25519_PRIVATE_KEY must be Ed25519")
-        signature_hex = private_key.sign(bytes.fromhex(root)).hex()
-        witness_type = "ED25519"
-    elif os.getenv("APP_ENV", "development").lower() != "development":
-        raise HTTPException(503, "LEDGER_ED25519_PRIVATE_KEY is required for production anchoring")
-
-    anchor = MerkleAnchor(
-        coop_id=user["coop_id"],
-        batch_date=batch_date,
-        seq_from=entries[0].seq_no if entries else 0,
-        seq_to=entries[-1].seq_no if entries else 0,
-        leaf_count=len(entries),
-        merkle_root_hex=root,
-        ed25519_sig_hex=signature_hex,
-        witness_type=witness_type,
-        anchored_by=user["user_id"],
-    )
-    db.add(anchor)
-    await db.flush()
+    # End the request transaction first: close_business_day owns its READ COMMITTED
+    # boundary, advisory lock, tenant context, anchor insert and close-date update.
     await db.commit()
-    return {"merkle_root": root, "batch_date": batch_date.isoformat(), "leaf_count": len(entries)}
+    try:
+        result = await close_business_day(
+            db,
+            user["coop_id"],
+            batch_date,
+            closed_by_user_id=user["user_id"],
+            allow_external_tsa=True,
+        )
+    except AnchorAlreadyClosedError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except EmptyBusinessDayError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except AnchorKeyError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {
+        "anchor_id": str(result.anchor_id),
+        "batch_date": result.batch_date.isoformat(),
+        "from_seq": result.from_seq,
+        "to_seq": result.to_seq,
+        "entry_count": result.entry_count,
+        "merkle_root": result.merkle_root_hex,
+        "anchor_provider": result.anchor_provider,
+        "tsa_token_b64": result.tsa_token_b64,
+        "tsa_fallback_reason": result.tsa_fallback_reason,
+    }
 
 
 @router.get("/audit/verify")

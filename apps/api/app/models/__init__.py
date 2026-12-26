@@ -110,6 +110,7 @@ class LedgerEntry(Base):
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     prev_hash: Mapped[str | None] = mapped_column(String(64))
     entry_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    hash_version: Mapped[str] = mapped_column(String(32), nullable=False, server_default=text("'legacy-v1'"))
     transaction_id: Mapped[str] = mapped_column(String(40), nullable=False)
     reference_no: Mapped[str] = mapped_column(String(64), nullable=False)
     purpose: Mapped[str] = mapped_column(Text, nullable=False)

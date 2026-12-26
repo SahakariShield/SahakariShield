@@ -1,20 +1,26 @@
 """Isolated async Tier-2 worker invoked after ledger commit.
 
-Accepts ONLY primitive strings `(coop_id, ledger_id)` and opens a fresh
-`AsyncSessionLocal()` with tenant RLS enforced via `set_config`.
+Accepts ONLY primitive strings `(coop_id, ledger_id)`, resolves the organization's
+isolated database in production, and uses the shared development database only
+for legacy local seed data. Tenant RLS is set on every worker session.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import AsyncSessionLocal
+from app.core.rls import set_tenant_context
+from app.core.tenant_db import organization_session, resolve_organization
 from app.intelligence.collusion_graph import CollusionGraphResult, build_collusion_graph
 from app.intelligence.features import (
     LoanRecord,
@@ -24,6 +30,23 @@ from app.intelligence.features import (
 )
 from app.intelligence.isolation_forest import Tier2IsolationForest
 from app.intelligence.triage import route_triage
+
+
+@asynccontextmanager
+async def _tier2_session(coop_id: str):
+    """Use the registered tenant DB; allow the shared DB only for local development."""
+    organization = await resolve_organization(coop_id)
+    if organization is not None:
+        async with organization_session(coop_id) as session:
+            yield session
+        return
+
+    if os.getenv("APP_ENV", "development").lower() == "production":
+        raise RuntimeError("Tier-2 scan refused: cooperative has no active tenant database")
+
+    async with AsyncSessionLocal() as session:
+        await set_tenant_context(session, UUID(coop_id))
+        yield session
 
 
 async def _load_coop_snapshot(
@@ -168,99 +191,99 @@ async def get_coop_collusion_graph(
 
 async def run_tier2_scan(coop_id: str, ledger_id: str) -> dict[str, Any] | None:
     """Async background entry point called after `append_entry` commits."""
-    async with AsyncSessionLocal() as session:
-        async with session.begin():
-            primary_capital_paisa, members, loans, repayments = await _load_coop_snapshot(
-                session, coop_id
-            )
-            if not loans:
-                return None
+    async with _tier2_session(coop_id) as session:
+        primary_capital_paisa, members, loans, repayments = await _load_coop_snapshot(
+            session, coop_id
+        )
+        if not loans:
+            return None
 
-            members_by_id = {m.member_id: m for m in members}
-            vectors = extract_loan_features(
-                loans=loans,
-                members_by_id=members_by_id,
-                repayments=repayments,
-                primary_capital_paisa=primary_capital_paisa,
-            )
+        members_by_id = {m.member_id: m for m in members}
+        vectors = extract_loan_features(
+            loans=loans,
+            members_by_id=members_by_id,
+            repayments=repayments,
+            primary_capital_paisa=primary_capital_paisa,
+        )
 
-            detector = Tier2IsolationForest(
-                n_estimators=200,
-                contamination=0.04,
-                random_state=2027,
-            )
-            scores = detector.fit_and_score(vectors)
-            graph_result = build_collusion_graph(
-                members=members,
-                loans=loans,
-                primary_capital_paisa=primary_capital_paisa,
-            )
+        detector = Tier2IsolationForest(
+            n_estimators=200,
+            contamination=0.04,
+            random_state=2027,
+        )
+        scores = detector.fit_and_score(vectors)
+        graph_result = build_collusion_graph(
+            members=members,
+            loans=loans,
+            primary_capital_paisa=primary_capital_paisa,
+        )
 
-            # Locate target score matching ledger_id (or most recent loan if not directly linked)
-            target_score = next(
-                (s for s in scores if s.ledger_id == str(ledger_id)),
-                scores[-1],
-            )
-            matching_breach = next(
-                (
-                    c
-                    for c in graph_result.breach_clusters
-                    if target_score.borrower_id in c.member_ids
-                ),
-                None,
-            )
+        # Locate target score matching ledger_id (or most recent loan if not directly linked)
+        target_score = next(
+            (s for s in scores if s.ledger_id == str(ledger_id)),
+            scores[-1],
+        )
+        matching_breach = next(
+            (
+                c
+                for c in graph_result.breach_clusters
+                if target_score.borrower_id in c.member_ids
+            ),
+            None,
+        )
 
-            decision = route_triage(
-                risk_score=target_score.risk_score,
-                has_collusion_breach=matching_breach is not None,
-            )
-            if not decision.should_persist_alert:
-                return {"triage_band": decision.band, "risk_score": decision.risk_score}
+        decision = route_triage(
+            risk_score=target_score.risk_score,
+            has_collusion_breach=matching_breach is not None,
+        )
+        if not decision.should_persist_alert:
+            return {"triage_band": decision.band, "risk_score": decision.risk_score}
 
-            alert_id = str(uuid.uuid4())
-            explanation: dict[str, Any] = {
-                "alert_code": (
-                    matching_breach.alert_code
-                    if matching_breach is not None
-                    else "TIER2_BEHAVIORAL_ANOMALY"
-                ),
-                "triage_reason": decision.reason,
-                "auto_freeze": False,
-                "ml_explanation": target_score.to_explanation_json(),
-                "collusion_cluster": (
-                    matching_breach.to_dict() if matching_breach is not None else None
-                ),
-            }
-            linked_ids = [str(ledger_id)]
+        alert_id = str(uuid.uuid4())
+        explanation: dict[str, Any] = {
+            "alert_code": (
+                matching_breach.alert_code
+                if matching_breach is not None
+                else "TIER2_BEHAVIORAL_ANOMALY"
+            ),
+            "triage_reason": decision.reason,
+            "auto_freeze": False,
+            "ml_explanation": target_score.to_explanation_json(),
+            "collusion_cluster": (
+                matching_breach.to_dict() if matching_breach is not None else None
+            ),
+        }
+        linked_ids = [str(ledger_id)]
 
-            await session.execute(
-                text(
-                    """
-                    INSERT INTO compliance_alerts (
-                        alert_id, coop_id, source_tier, risk_score, triage_band,
-                        linked_ledger_ids, explanation_jsonb, status, verdict_ledger_id
-                    ) VALUES (
-                        :alert_id, :coop_id, :source_tier, :risk_score, :triage_band,
-                        :linked_ledger_ids, CAST(:explanation_jsonb AS jsonb), :status, NULL
-                    )
-                    """
-                ),
-                {
-                    "alert_id": alert_id,
-                    "coop_id": coop_id,
-                    "source_tier": "TIER2_COLLUSION_GRAPH"
-                    if matching_breach is not None
-                    else "TIER2_ISOLATION_FOREST",
-                    "risk_score": decision.risk_score,
-                    "triage_band": decision.band,
-                    "linked_ledger_ids": linked_ids,
-                    "explanation_jsonb": json.dumps(explanation),
-                    "status": "OPEN",
-                },
-            )
-            return {
+        await session.execute(
+            text(
+                """
+                INSERT INTO compliance_alerts (
+                    alert_id, coop_id, source_tier, risk_score, triage_band,
+                    linked_ledger_ids, explanation_jsonb, status, verdict_ledger_id
+                ) VALUES (
+                    :alert_id, :coop_id, :source_tier, :risk_score, :triage_band,
+                    :linked_ledger_ids, CAST(:explanation_jsonb AS jsonb), :status, NULL
+                )
+                """
+            ),
+            {
                 "alert_id": alert_id,
-                "triage_band": decision.band,
+                "coop_id": coop_id,
+                "source_tier": "TIER2_COLLUSION_GRAPH"
+                if matching_breach is not None
+                else "TIER2_ISOLATION_FOREST",
                 "risk_score": decision.risk_score,
-                "has_collusion_breach": matching_breach is not None,
-            }
+                "triage_band": decision.band,
+                "linked_ledger_ids": linked_ids,
+                "explanation_jsonb": json.dumps(explanation),
+                "status": "OPEN",
+            },
+        )
+        await session.commit()
+        return {
+            "alert_id": alert_id,
+            "triage_band": decision.band,
+            "risk_score": decision.risk_score,
+            "has_collusion_breach": matching_breach is not None,
+        }
