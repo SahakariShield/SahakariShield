@@ -234,6 +234,11 @@ async def append_entry(
         if hasattr(coop, "total_deposits_paisa"):
             coop.total_deposits_paisa -= amount_paisa
             coop.liquid_reserve_paisa -= amount_paisa
+    elif entry_type == "LOAN_REPAYMENT":
+        if member is not None:
+            member.active_debt_paisa = max(0, member.active_debt_paisa - amount_paisa)
+        if hasattr(coop, "liquid_reserve_paisa"):
+            coop.liquid_reserve_paisa += amount_paisa
 
     await db.flush()
     return {

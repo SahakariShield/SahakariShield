@@ -390,17 +390,22 @@ export default function AamaSamuhaPage() {
       return;
     }
 
-    if (amountPaisa > singleLoanCapPaisa) {
+    const borrowerActiveLoansPaisa = state.loans
+      .filter((l) => l.status === "ACTIVE" && l.borrower_id === borrower.id)
+      .reduce((sum, l) => sum + l.amount_paisa, 0);
+
+    if (borrowerActiveLoansPaisa + amountPaisa > singleLoanCapPaisa) {
+      const remainingCap = Math.max(0, singleLoanCapPaisa - borrowerActiveLoansPaisa);
       setLoanError(
         t(
-          `समूह नियम: एउटै सदस्यलाई कुल कोषको २५% (${formatNPR(
+          `समूह नियम: एउटै सदस्यको कुल सक्रिय ऋण कोषको २५% (${formatNPR(
             singleLoanCapPaisa,
             lang
-          )}) भन्दा बढी ऋण दिन मिल्दैन।`,
-          `Group rule: Single loan cannot exceed 25% of total pool (${formatNPR(
+          )}) भन्दा बढी हुन मिल्दैन। बाँकी सीमा: ${formatNPR(remainingCap, lang)}`,
+          `Group rule: Borrower's total active loans cannot exceed 25% of pool (${formatNPR(
             singleLoanCapPaisa,
             lang
-          )}).`
+          )}). Remaining cap: ${formatNPR(remainingCap, lang)}`
         )
       );
       return;
@@ -609,7 +614,7 @@ export default function AamaSamuhaPage() {
             className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`}
           >
             <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
-              <span>{t("कुल समूह बचत कोष", "Total Group Savings Pool")}</span>
+              <span>{t("कुल जम्मा बचत (Gross Pool)", "Gross Savings Pool")}</span>
               <Wallet className="h-4 w-4 text-[#14532D]" />
             </div>
             <p className="mt-2 whitespace-nowrap text-xl font-extrabold text-[#14532D]">
@@ -617,7 +622,7 @@ export default function AamaSamuhaPage() {
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-800">
               ✓ {localizeDigits(state.members.length, lang)}{" "}
-              {t("सक्रिय आमा सदस्य", "Active Mothers")}
+              {t("सदस्य • कर्जापछिको नगद दायाँ हेर्नुहोस्", "Mothers • Net cash shown in Pool Card")}
             </p>
           </div>
 
@@ -642,14 +647,14 @@ export default function AamaSamuhaPage() {
 
           <div className="rounded-2xl border-2 border-[#C09840] bg-gradient-to-br from-[#FDF8EC] to-white p-4">
             <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
-              <span>{t("कोषमा उपलब्ध नगद", "Available Cash in Pool")}</span>
+              <span>{t("कर्जापछिको उपलब्ध कोष (Net)", "Net Available Capital")}</span>
               <ShieldCheck className="h-4 w-4 text-[#C09840]" />
             </div>
             <p className="mt-2 whitespace-nowrap text-xl font-extrabold text-[#0C2641]">
               {formatNPR(availableCashPaisa, lang)}
             </p>
             <p className="mt-1 text-xs font-bold text-neutral-800">
-              {t("अधिकतम १ कर्जा (२५%):", "25% Loan Cap:")}{" "}
+              {t("बचत − सक्रिय कर्जा • २५% सीमा:", "Pool − Active Loans • 25% Cap:")}{" "}
               {formatNPR(singleLoanCapPaisa, lang)}
             </p>
           </div>

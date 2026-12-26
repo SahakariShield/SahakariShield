@@ -263,9 +263,12 @@ async def validate_transaction(
     # arithmetic. These columns are present after migration 0003.
     deposits = getattr(coop, "total_deposits_paisa", None)
     reserve = getattr(coop, "liquid_reserve_paisa", None)
-    if deposits is not None and reserve is not None and entry_type in {
-        "DEPOSIT", "WITHDRAWAL", "LOAN_DISBURSEMENT"
-    }:
+    if (
+        getattr(coop, "tenant_type", "SACCOS") == "SACCOS"
+        and deposits is not None
+        and reserve is not None
+        and entry_type in {"DEPOSIT", "WITHDRAWAL", "LOAN_DISBURSEMENT"}
+    ):
         post_deposits = int(deposits)
         post_reserve = int(reserve)
         if entry_type == "DEPOSIT":

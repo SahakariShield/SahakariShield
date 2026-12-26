@@ -102,6 +102,8 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
         "role": user.role,
         "coop_id": str(user.coop_id),
         "user_name": user_name,
+        "member_id": str(linked_member_id) if linked_member_id is not None else None,
+        "phone": getattr(user, "phone", None),
     }
 
 

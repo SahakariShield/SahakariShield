@@ -208,92 +208,110 @@ export default function TellerCounterPage() {
     return flags;
   };
 
+  const toBackendUuid = (rawId: string): string | null => {
+    const clean = rawId.trim().toUpperCase();
+    if (/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(clean)) {
+      return clean.toLowerCase();
+    }
+    const m = clean.match(/^M(\d{4})$/);
+    return m ? `bbbb${m[1]}-0000-4000-8000-00000000${m[1]}` : null;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     setFlaggedFields([]);
     setBlockMessage("");
 
-    const localFlags = runCounterValidation();
-    if (localFlags.length > 0) {
-      setFlaggedFields(localFlags);
-      setBlockMessage(
-        t(
-          `${localizeDigits(localFlags.length, lang)} वटा नियम उल्लंघन भेटियो — काउन्टर कारोबार रोकियो।`,
-          `${localFlags.length} counter/statutory violation(s) caught — blocked before commit.`
-        )
-      );
-      setSubmitting(false);
-      return;
-    }
-
-    const member = matchedMember!;
-    const cleanRef = referenceNo.trim().toUpperCase();
-
-    const payload = {
-      coop_slug: coop.slug,
-      member_id: member.member_id,
-      member_name: member.name_en,
-      transaction_type: txType,
-      payment_channel: channel,
-      amount_paisa: amountPaisa,
-      reference_no: cleanRef,
-      purpose: purpose.trim(),
-      guarantor_role: "NONE" as const,
-    };
-
-    const res = await apiFetch<{ transaction_id?: string }>(
-      "/transactions/validate",
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
+    try {
+      const localFlags = runCounterValidation();
+      if (localFlags.length > 0) {
+        setFlaggedFields(localFlags);
+        setBlockMessage(
+          t(
+            `${localizeDigits(localFlags.length, lang)} वटा नियम उल्लंघन भेटियो — काउन्टर कारोबार रोकियो।`,
+            `${localFlags.length} counter/statutory violation(s) caught — blocked before commit.`
+          )
+        );
+        return;
       }
-    );
 
-    if (res.isHardBlock && res.flaggedFields?.length) {
-      setFlaggedFields(res.flaggedFields);
-      setBlockMessage(res.error || "Blocked by EMMA Statutory Gate.");
+      const member = matchedMember!;
+      const cleanRef = referenceNo.trim().toUpperCase();
+      const memberUuid = toBackendUuid(member.member_id);
+      const backendChannel = channel === "CONNECT_IPS" ? "CONNECTIPS" : channel;
+
+      let committedId: string | undefined;
+      if (memberUuid) {
+        const apiPayload = {
+          member_id: memberUuid,
+          entry_type: txType,
+          channel: backendChannel,
+          amount_paisa: amountPaisa,
+          reference_no: cleanRef,
+          purpose: purpose.trim(),
+          guarantor_role: "NONE",
+          payload: {
+            maker_user_id: "aaaa0001-0000-4000-8000-000000000001",
+          },
+        };
+        const res = await apiFetch<{ transaction_id?: string }>(
+          "/transactions/validate",
+          { method: "POST", body: JSON.stringify(apiPayload) }
+        );
+        if (res.isHardBlock && res.flaggedFields?.length) {
+          setFlaggedFields(res.flaggedFields);
+          setBlockMessage(res.error || "Blocked by EMMA Statutory Gate.");
+          return;
+        }
+        if (res.ok) {
+          const commitRes = await apiFetch<{ transaction_id?: string }>(
+            "/transactions/commit",
+            { method: "POST", body: JSON.stringify(apiPayload) }
+          );
+          if (!commitRes.ok && commitRes.status !== 0 && commitRes.status !== 401) {
+            setBlockMessage(commitRes.error || "Counter commit failed.");
+            return;
+          }
+          committedId = commitRes.data?.transaction_id;
+        } else if (res.status !== 0 && res.status !== 401) {
+          setBlockMessage(res.error || "Counter validation failed.");
+          return;
+        }
+      }
+
+      const newTx: LiveTransaction = {
+        id:
+          committedId ||
+          `RCPT-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+        coop_slug: coop.slug,
+        timestamp:
+          new Date().toLocaleTimeString("en-US", {
+            hour: "2-digit",
+            minute: "2-digit",
+          }) + " NST",
+        member_id: member.member_id,
+        member_name: member.name_en,
+        transaction_type: txType,
+        payment_channel: channel,
+        amount_paisa: amountPaisa,
+        reference_no: cleanRef,
+        purpose: purpose.trim(),
+        guarantor_role: "NONE",
+        status: "COMMITTED",
+      };
+
+      const updated = addLiveTransaction(newTx);
+      setLedgerTxs(updated);
+      setLastReceipt(newTx);
+      setReferenceNo(
+        `${channel === "CASH" ? "CASH-VCH" : "NABIL-2026"}-${Math.floor(
+          1000 + Math.random() * 9000
+        )}`
+      );
+    } finally {
       setSubmitting(false);
-      return;
     }
-
-    if (res.ok) {
-      await apiFetch("/transactions/commit", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-    }
-
-    const newTx: LiveTransaction = {
-      id:
-        res.data?.transaction_id ||
-        `RCPT-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-      coop_slug: coop.slug,
-      timestamp:
-        new Date().toLocaleTimeString("en-US", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }) + " NST",
-      member_id: member.member_id,
-      member_name: member.name_en,
-      transaction_type: txType,
-      payment_channel: channel,
-      amount_paisa: amountPaisa,
-      reference_no: cleanRef,
-      purpose: purpose.trim(),
-      guarantor_role: "NONE",
-      status: "COMMITTED",
-    };
-
-    const updated = addLiveTransaction(newTx);
-    setLedgerTxs(updated);
-    setLastReceipt(newTx);
-    setReferenceNo(
-      `${channel === "CASH" ? "CASH-VCH" : "NABIL-2026"}-${Math.floor(
-        1000 + Math.random() * 9000
-      )}`
-    );
-    setSubmitting(false);
   };
 
   return (
@@ -376,8 +394,19 @@ export default function TellerCounterPage() {
         <DeviationTable
           flaggedFields={flaggedFields}
           summaryMessage={blockMessage}
-          onDismiss={() => setFlaggedFields([])}
+          onDismiss={() => {
+            setFlaggedFields([]);
+            setBlockMessage("");
+          }}
         />
+        {blockMessage && flaggedFields.length === 0 && (
+          <div
+            role="alert"
+            className={`rounded-2xl border-2 px-4 py-3 text-sm font-extrabold ${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder} ${FINANCE_THEME.debtText}`}
+          >
+            ⚠ {blockMessage}
+          </div>
+        )}
 
         <div className="grid gap-6 lg:grid-cols-12">
           {/* LEFT: FAST COUNTER ENTRY FORM */}

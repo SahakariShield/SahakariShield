@@ -338,6 +338,7 @@ export default function AuditorWorkbenchPage() {
       }) + " NST";
 
     const sealedHash =
+      apiRes.data?.verdict_sha256 ||
       apiRes.data?.sealed_hash ||
       (await sha256Hex(
         `${selectedAlert.id}|${action}|${noteText}|${timestamp}`

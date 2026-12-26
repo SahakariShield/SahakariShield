@@ -438,6 +438,20 @@ export default function ManagerPage() {
     return flags;
   };
 
+  const toBackendUuid = (rawId: string | null | undefined): string | null => {
+    if (!rawId) return null;
+    const clean = rawId.trim().toUpperCase();
+    if (/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(clean)) {
+      return clean.toLowerCase();
+    }
+    const m = clean.match(/^M(\d{4})$/);
+    if (m) {
+      const idx = m[1];
+      return `bbbb${idx}-0000-4000-8000-00000000${idx}`;
+    }
+    return null;
+  };
+
   const handleTransactionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmittingTx(true);
@@ -445,134 +459,147 @@ export default function ManagerPage() {
     setBlockMessage("");
     setTxSuccess(null);
 
-    const integrityFlags = runIntegrityGuards();
-    if (integrityFlags.length > 0) {
+    try {
+      const integrityFlags = runIntegrityGuards();
       const statutoryFlags = runLocalEmmaCheck();
-      const combined = [...integrityFlags, ...statutoryFlags];
-      setFlaggedFields(combined);
-      setBlockMessage(
-        t(
-          `${localizeDigits(combined.length, lang)} वटा गम्भीर त्रुटि / नियम उल्लंघन फेला पर्यो — कारोबार रोकियो।`,
-          `${combined.length} account/statutory violation(s) caught — transaction blocked before ledger commit.`
-        )
-      );
-      setSubmittingTx(false);
-      return;
-    }
-
-    const cleanRef = referenceNo.trim().toUpperCase();
-    const verifiedMember = matchedMember!;
-    const effectiveGuarantorRole: GuarantorRole =
-      guarantorRole !== "NONE" && matchedGuarantor?.role === "BOARD_DIRECTOR"
-        ? "BOARD_DIRECTOR"
-        : guarantorRole;
-
-    const payload = {
-      coop_slug: coop.slug,
-      member_id: verifiedMember.member_id,
-      member_name: verifiedMember.name_en,
-      transaction_type: txType,
-      payment_channel: channel,
-      amount_paisa: amountPaisa,
-      reference_no: cleanRef,
-      purpose: purpose.trim(),
-      guarantor_role: effectiveGuarantorRole,
-      guarantor_member_id:
-        guarantorRole !== "NONE" ? guarantorMemberId.trim().toUpperCase() : null,
-      interest_spread_pct:
-        txType === "LOAN_DISBURSEMENT" ? parseFloat(interestSpread) || 0 : null,
-      tenure_months:
-        txType === "LOAN_DISBURSEMENT" ? parseInt(tenureMonths, 10) || 12 : null,
-      collateral_type: txType === "LOAN_DISBURSEMENT" ? collateralType : "NONE",
-    };
-
-    const res = await apiFetch<{ transaction_id?: string; message?: string }>(
-      "/transactions/validate",
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      }
-    );
-
-    if (res.isHardBlock && res.flaggedFields && res.flaggedFields.length > 0) {
-      setFlaggedFields(res.flaggedFields);
-      setBlockMessage(
-        res.error ||
-          t(
-            "EMMA कानुनी गेटद्वारा कारोबार अस्वीकृत।",
-            "Blocked by Tier-1 EMMA Statutory Law Gate."
-          )
-      );
-      setSubmittingTx(false);
-      return;
-    }
-
-    if (res.status === 0) {
-      const localFlags = runLocalEmmaCheck();
-      if (localFlags.length > 0) {
-        setFlaggedFields(localFlags);
+      const localCombined = [...integrityFlags, ...statutoryFlags];
+      if (localCombined.length > 0) {
+        setFlaggedFields(localCombined);
         setBlockMessage(
           t(
-            `${localizeDigits(localFlags.length, lang)} वटा कानुनी उल्लंघन फेला पर्यो — कारोबार रोकियो।`,
-            `${localFlags.length} statutory violation(s) caught by EMMA Law Gate.`
+            `${localizeDigits(localCombined.length, lang)} वटा गम्भीर त्रुटि / नियम उल्लंघन फेला पर्यो — कारोबार रोकियो।`,
+            `${localCombined.length} account/statutory violation(s) caught — transaction blocked before ledger commit.`
           )
         );
-        setSubmittingTx(false);
         return;
       }
-    } else if (!res.ok) {
-      setBlockMessage(res.error || "Validation failed.");
+
+      const cleanRef = referenceNo.trim().toUpperCase();
+      const verifiedMember = matchedMember!;
+      const effectiveGuarantorRole: GuarantorRole =
+        guarantorRole !== "NONE" && matchedGuarantor?.role === "BOARD_DIRECTOR"
+          ? "BOARD_DIRECTOR"
+          : guarantorRole;
+
+      const memberUuid = toBackendUuid(verifiedMember.member_id);
+      const guarantorUuid =
+        guarantorRole !== "NONE" ? toBackendUuid(guarantorMemberId) : null;
+      const backendChannel = channel === "CONNECT_IPS" ? "CONNECTIPS" : channel;
+      const spreadNum = parseFloat(interestSpread) || 4.5;
+
+      const apiPayload = memberUuid
+        ? {
+            member_id: memberUuid,
+            entry_type: txType,
+            channel: backendChannel,
+            amount_paisa: amountPaisa,
+            reference_no: cleanRef,
+            purpose: purpose.trim(),
+            guarantor_role: effectiveGuarantorRole,
+            guarantor_member_id: guarantorUuid,
+            interest_spread_pct: txType === "LOAN_DISBURSEMENT" ? spreadNum : null,
+            tenure_months:
+              txType === "LOAN_DISBURSEMENT" ? parseInt(tenureMonths, 10) || 12 : null,
+            collateral_type: txType === "LOAN_DISBURSEMENT" ? collateralType : "NONE",
+            payload: {
+              maker_user_id: "aaaa0002-0000-4000-8000-000000000002",
+              sector: "AGRICULTURE",
+              interest_rate_bps: Math.round(spreadNum * 100),
+              guarantor_ids: guarantorUuid ? [guarantorUuid] : [],
+            },
+          }
+        : null;
+
+      let committedTxId: string | undefined;
+      if (apiPayload) {
+        const res = await apiFetch<{ transaction_id?: string; message?: string }>(
+          "/transactions/validate",
+          {
+            method: "POST",
+            body: JSON.stringify(apiPayload),
+          }
+        );
+
+        if (res.isHardBlock && res.flaggedFields && res.flaggedFields.length > 0) {
+          setFlaggedFields(res.flaggedFields);
+          setBlockMessage(
+            res.error ||
+              t(
+                "EMMA कानुनी गेटद्वारा कारोबार अस्वीकृत।",
+                "Blocked by Tier-1 EMMA Statutory Law Gate."
+              )
+          );
+          return;
+        }
+
+        if (res.ok) {
+          const commitRes = await apiFetch<{ transaction_id?: string }>(
+            "/transactions/commit",
+            {
+              method: "POST",
+              body: JSON.stringify(apiPayload),
+            }
+          );
+          if (commitRes.isHardBlock && commitRes.flaggedFields?.length) {
+            setFlaggedFields(commitRes.flaggedFields);
+            setBlockMessage(commitRes.error || "Blocked by EMMA Statutory Gate.");
+            return;
+          }
+          if (!commitRes.ok && commitRes.status !== 0 && commitRes.status !== 401) {
+            setBlockMessage(commitRes.error || "Failed to commit transaction to backend.");
+            return;
+          }
+          committedTxId = commitRes.data?.transaction_id;
+        } else if (res.status !== 0 && res.status !== 401) {
+          setBlockMessage(res.error || "Validation failed.");
+          return;
+        }
+      }
+
+      const newTx: LiveTransaction = {
+        id:
+          committedTxId ||
+          `TX-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+        coop_slug: coop.slug,
+        timestamp:
+          new Date().toLocaleTimeString("en-US", {
+            hour: "2-digit",
+            minute: "2-digit",
+          }) + " NST",
+        member_id: verifiedMember.member_id,
+        member_name: verifiedMember.name_en,
+        transaction_type: txType,
+        payment_channel: channel,
+        amount_paisa: amountPaisa,
+        reference_no: cleanRef,
+        purpose: purpose.trim(),
+        guarantor_role: effectiveGuarantorRole,
+        guarantor_member_id:
+          guarantorRole !== "NONE" ? guarantorMemberId.trim().toUpperCase() : undefined,
+        interest_spread_pct: txType === "LOAN_DISBURSEMENT" ? spreadNum : undefined,
+        tenure_months:
+          txType === "LOAN_DISBURSEMENT" ? parseInt(tenureMonths, 10) || 12 : undefined,
+        collateral_type: txType === "LOAN_DISBURSEMENT" ? collateralType : "NONE",
+        status: "COMMITTED",
+      };
+
+      const updated = addLiveTransaction(newTx);
+      setLedgerTxs(updated);
+      setReferenceNo(
+        `${channel === "CASH" ? "CASH-VCH" : "NABIL-2026"}-${Math.floor(
+          1000 + Math.random() * 9000
+        )}`
+      );
+
+      setTxSuccess(
+        t(
+          `✓ ${localizeDigits(newTx.id, lang)} (${formatNPR(amountPaisa, lang)}) लाइभ लेजरमा दर्ता भयो — KPI र सदस्य ड्यासबोर्ड तुरुन्त अद्यावधिक भयो!`,
+          `✓ Committed ${newTx.id} (${formatNPR(amountPaisa, lang)}) — KPIs & member dashboard updated live!`
+        )
+      );
+    } finally {
       setSubmittingTx(false);
-      return;
     }
-
-    if (res.ok) {
-      await apiFetch("/transactions/commit", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-    }
-
-    const newTx: LiveTransaction = {
-      id:
-        res.data?.transaction_id ||
-        `TX-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-      coop_slug: coop.slug,
-      timestamp:
-        new Date().toLocaleTimeString("en-US", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }) + " NST",
-      member_id: payload.member_id,
-      member_name: payload.member_name,
-      transaction_type: txType,
-      payment_channel: channel,
-      amount_paisa: amountPaisa,
-      reference_no: cleanRef,
-      purpose: payload.purpose,
-      guarantor_role: effectiveGuarantorRole,
-      guarantor_member_id: payload.guarantor_member_id || undefined,
-      interest_spread_pct: payload.interest_spread_pct || undefined,
-      tenure_months: payload.tenure_months || undefined,
-      collateral_type: payload.collateral_type,
-      status: "COMMITTED",
-    };
-
-    const updated = addLiveTransaction(newTx);
-    setLedgerTxs(updated);
-    setReferenceNo(
-      `${channel === "CASH" ? "CASH-VCH" : "NABIL-2026"}-${Math.floor(
-        1000 + Math.random() * 9000
-      )}`
-    );
-
-    setTxSuccess(
-      t(
-        `✓ ${localizeDigits(newTx.id, lang)} (${formatNPR(amountPaisa, lang)}) लाइभ लेजरमा दर्ता भयो — KPI र सदस्य ड्यासबोर्ड तुरुन्त अद्यावधिक भयो!`,
-        `✓ Committed ${newTx.id} (${formatNPR(amountPaisa, lang)}) — KPIs & member dashboard updated live!`
-      )
-    );
-    setSubmittingTx(false);
   };
 
   const handleResetDemo = () => {
@@ -937,8 +964,21 @@ export default function ManagerPage() {
             <DeviationTable
               flaggedFields={flaggedFields}
               summaryMessage={blockMessage}
-              onDismiss={() => setFlaggedFields([])}
+              onDismiss={() => {
+                setFlaggedFields([]);
+                setBlockMessage("");
+              }}
             />
+
+            {blockMessage && flaggedFields.length === 0 && (
+              <div
+                role="alert"
+                className={`flex items-center gap-2.5 rounded-2xl border-2 px-4 py-3 text-sm font-extrabold ${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder} ${FINANCE_THEME.debtText}`}
+              >
+                <AlertTriangle className="h-5 w-5 shrink-0" />
+                <span>{blockMessage}</span>
+              </div>
+            )}
 
             {txSuccess && (
               <div

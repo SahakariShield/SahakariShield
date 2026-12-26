@@ -139,10 +139,13 @@ export async function apiFetch<T>(
     headers.set("Authorization", `Bearer ${auth.token}`);
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
   try {
     const res = await fetch(`${API_BASE}${path}`, {
       ...options,
       headers,
+      signal: options.signal ?? controller.signal,
     });
 
     const contentType = res.headers.get("content-type") || "";
@@ -164,9 +167,12 @@ export async function apiFetch<T>(
         flaggedFields: flagged,
         error:
           body.message ||
+          body.error ||
           body.detail?.message ||
           (typeof body.detail === "string"
             ? body.detail
+            : Array.isArray(body.detail) && body.detail[0]?.msg
+            ? String(body.detail[0].msg)
             : "Validation blocked by EMMA Statutory Gate."),
       };
     }
@@ -193,5 +199,7 @@ export async function apiFetch<T>(
       status: 0,
       error: "Backend API unreachable — running in offline demo mode.",
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }

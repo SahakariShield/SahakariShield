@@ -125,10 +125,10 @@ export default function MemberDashboardPage() {
 
     buildDemoVerifiedReceipt().then(setReceiptBundle);
 
-    apiFetch<{ total_savings_paisa?: number }>("/member/me/exposure").then(
+    apiFetch<{ member_savings_paisa?: number }>("/member/me/exposure").then(
       (res) => {
-        if (res.ok && typeof res.data?.total_savings_paisa === "number") {
-          setApiSavingsOverride(res.data.total_savings_paisa);
+        if (res.ok && typeof res.data?.member_savings_paisa === "number") {
+          setApiSavingsOverride(res.data.member_savings_paisa);
         }
       }
     );

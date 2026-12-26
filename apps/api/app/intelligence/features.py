@@ -156,16 +156,19 @@ def extract_loan_features(
     # to detect evergreening (new loan disbursed 0-3 days before closing overdue loan).
     overdue_closures_by_entity: dict[tuple[str, str], list[tuple[str, date]]] = defaultdict(list)
     for rep in repayments:
-        if rep.paid_at is None or rep.paid_at <= rep.due_date:
+        if rep.paid_at is None:
+            continue
+        paid_date = rep.paid_at.date() if isinstance(rep.paid_at, datetime) else rep.paid_at
+        if paid_date <= rep.due_date:
             continue
         owner_id = loan_owner.get(rep.loan_id)
         if owner_id is None:
             continue
-        overdue_closures_by_entity[("member", owner_id)].append((rep.loan_id, rep.paid_at))
+        overdue_closures_by_entity[("member", owner_id)].append((rep.loan_id, paid_date))
         owner = members_by_id.get(owner_id)
         if owner and owner.household_id:
             overdue_closures_by_entity[("household", owner.household_id)].append(
-                (rep.loan_id, rep.paid_at)
+                (rep.loan_id, paid_date)
             )
 
     safe_capital = max(primary_capital_paisa, 1)

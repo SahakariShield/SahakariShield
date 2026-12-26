@@ -418,11 +418,11 @@ export default function VerifiedCoopLoginPage() {
       return;
     }
 
-    if (signupPassword.length < 6) {
+    if (signupPassword.length < 10) {
       setError(
         t(
-          "पासवर्ड कम्तीमा ६ अक्षरको हुनुपर्छ।",
-          "Password must be at least 6 characters."
+          "पासवर्ड कम्तीमा १० अक्षरको हुनुपर्छ।",
+          "Password must be at least 10 characters."
         )
       );
       return;
@@ -448,6 +448,26 @@ export default function VerifiedCoopLoginPage() {
 
     if (res.ok && res.data) {
       const role = res.data.role || signupRole;
+      if (res.data.member_id) {
+        const existingLocal = getLocalRegisteredUsers().filter(
+          (u) => u.phone !== cleanPhone
+        );
+        localStorage.setItem(
+          REGISTERED_USERS_KEY,
+          JSON.stringify([
+            {
+              member_id: res.data.member_id,
+              name_en: res.data.user_name || fullName.trim(),
+              name_ne: res.data.user_name || fullName.trim(),
+              phone: cleanPhone,
+              password: "",
+              role,
+              coop_slug: targetCoop.slug,
+            },
+            ...existingLocal,
+          ])
+        );
+      }
       setAuth({
         token: res.data.access_token,
         member_id: res.data.member_id,
@@ -765,12 +785,12 @@ export default function VerifiedCoopLoginPage() {
 
               <div>
                 <label className="mb-1 block text-sm font-bold text-[#0C2641]">
-                  {t("पासवर्ड (कम्तीमा ६ अक्षर) *", "Password (min 6 chars) *")}
+                  {t("पासवर्ड (कम्तीमा १० अक्षर) *", "Password (min 10 chars) *")}
                 </label>
                 <input
                   type="password"
                   required
-                  minLength={6}
+                  minLength={10}
                   value={signupPassword}
                   onChange={(e) => setSignupPassword(e.target.value)}
                   placeholder="••••••"
