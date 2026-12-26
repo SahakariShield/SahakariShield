@@ -284,39 +284,39 @@ def _coerce_tsa_token_der(raw_response: Any) -> bytes:
 
 
 def _verify_tsa_token(token_der: bytes, cert_bytes: bytes, message: bytes) -> None:
-    """Verify an RFC 3161 token, working around rfc3161ng 2.1.3's RSA-only EC bug."""
-    import rfc3161ng
+    """Verify an RFC 3161 token, supporting both RSA and ECDSA TSA certificates."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
     from pyasn1.codec.der import decoder as der_decoder
     from pyasn1.codec.der import encoder as der_encoder
-    from pyasn1_modules import rfc3161
+    from pyasn1.type import univ
+    from pyasn1_modules import rfc3161, rfc5652
 
-    try:
-        rfc3161ng.check_timestamp(
-            token_der,
-            certificate=cert_bytes,
-            data=message,
-            hashname="sha256",
+    content_info, _ = der_decoder.decode(token_der, asn1Spec=rfc5652.ContentInfo())
+    signed_data, _ = der_decoder.decode(
+        bytes(content_info["content"]), asn1Spec=rfc5652.SignedData()
+    )
+
+    raw_econtent = bytes(signed_data["encapContentInfo"]["eContent"])
+    # In CMS SignedData, eContent is an OCTET STRING wrapping the TSTInfo DER
+    if raw_econtent and raw_econtent[0] == 0x04:
+        tst_info_bytes = bytes(
+            der_decoder.decode(raw_econtent, asn1Spec=univ.OctetString())[0]
         )
-        return
-    except TypeError:
-        # rfc3161ng 2.1.3 assumes RSAPublicKey.verify (4 args); handle EC certs via cryptography
-        pass
+    else:
+        tst_info_bytes = raw_econtent
 
-    tst, _ = der_decoder.decode(token_der, asn1Spec=rfc3161.TimeStampToken())
-    tst_info_bytes = bytes(tst["content"]["encapContentInfo"]["eContent"])
     tst_info, _ = der_decoder.decode(tst_info_bytes, asn1Spec=rfc3161.TSTInfo())
 
-    # 1. Verify message imprint matches SHA-256(message)
+    # 1. Verify messageImprint matches SHA-256(message)
     expected_digest = hashlib.sha256(message).digest()
     token_digest = bytes(tst_info["messageImprint"]["hashedMessage"])
     if not hmac.compare_digest(token_digest, expected_digest):
         raise ValueError("TSA token messageImprint does not match anchor_message SHA-256")
 
     # 2. Verify CMS SignerInfo signature against pinned FreeTSA certificate
-    signer_info = tst["content"]["signerInfos"][0]
+    signer_info = signed_data["signerInfos"][0]
     signature = bytes(signer_info["signature"])
     signed_attrs = signer_info["signedAttrs"]
 
@@ -343,7 +343,6 @@ def _verify_tsa_token(token_der: bytes, cert_bytes: bytes, message: bytes) -> No
         pub.verify(signature, signed_bytes, padding.PKCS1v15(), hash_alg)
     else:
         raise TypeError(f"Unsupported TSA public key type: {type(pub).__name__}")
-
 
 def request_tsa_timestamp(
     message: bytes,
