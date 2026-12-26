@@ -281,7 +281,7 @@ async def seed() -> None:
                 ).scalar_one()
                 last_hash = None
                 for index in range(50):
-                    business_date = date(2026, 12, 1) + timedelta(days=index % 24)
+                    business_date = date.today() - timedelta(days=23) + timedelta(days=index % 24)
                     amount = (1250 + index * 125) * 100
                     members[index].regular_savings_paisa += amount
                     patan.total_deposits_paisa += amount
@@ -384,7 +384,7 @@ async def seed() -> None:
                 db.add(
                     BankStatementRow(
                         coop_id=patan.coop_id,
-                        txn_date=date(2026, 12, 25),
+                        txn_date=date.today(),
                         bank_ref=unmatched_ref,
                         direction="DEBIT",
                         amount_paisa=185_000_000,
@@ -412,7 +412,7 @@ async def seed() -> None:
                             "alert_code": "CRITICAL_OFF_LEDGER_CASH_LEAK",
                             "bank_ref": unmatched_ref,
                             "amount_paisa": 185_000_000,
-                            "txn_date": "2026-12-25",
+                            "txn_date": date.today().isoformat(),
                             "demo_only": True,
                         },
                     )
