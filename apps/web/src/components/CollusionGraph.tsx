@@ -22,7 +22,7 @@ import {
   UserX,
   Link2,
 } from "lucide-react";
-import { formatNPR } from "@/lib/api";
+import { formatNPR, localizeDigits } from "@/lib/api";
 import { FINANCE_THEME } from "@/lib/coops";
 import { useLanguage } from "@/lib/i18n";
 
@@ -34,7 +34,7 @@ export interface CollusionNodeMeta {
   role_ne: string;
   risk: "CRITICAL" | "WARNING" | "CLEAN";
   exposure_paisa: number;
-  z_score: number;
+  fraud_probability: number;
   flags_en: string[];
   flags_ne: string[];
 }
@@ -53,7 +53,7 @@ const NODE_META: Record<string, CollusionNodeMeta> = {
     role_ne: "सञ्चालक समिति (मुख्य केन्द्र)",
     risk: "CRITICAL",
     exposure_paisa: 145000000, // NPR 14,50,000.00
-    z_score: 4.9,
+    fraud_probability: 91.2,
     flags_en: [
       "Prohibited insider guarantor on 3 linked loans (Cooperatives Act Sec. 46)",
       "Shared beneficiary bank account with M0088 & M0091",
@@ -73,7 +73,7 @@ const NODE_META: Record<string, CollusionNodeMeta> = {
     role_ne: "सम्बन्धित ऋणी (सञ्जाल सदस्य)",
     risk: "CRITICAL",
     exposure_paisa: 75000000,
-    z_score: 4.2,
+    fraud_probability: 84.5,
     flags_en: [
       "Requested loan exceeding 15% single-obligor cap (Sec. 125)",
       "Same residential address & phone prefix as Director M0002",
@@ -91,7 +91,7 @@ const NODE_META: Record<string, CollusionNodeMeta> = {
     role_ne: "नक्कली ऋणी (विभाजित कर्जा)",
     risk: "CRITICAL",
     exposure_paisa: 42000000,
-    z_score: 3.8,
+    fraud_probability: 78.0,
     flags_en: [
       "Account opened 4 days before NPR 4.2L loan disbursement",
       "Duplicate land collateral parcel reused from M0088",
@@ -109,7 +109,7 @@ const NODE_META: Record<string, CollusionNodeMeta> = {
     role_ne: "अभिलेख बाहिरको नगद गन्तव्य",
     risk: "WARNING",
     exposure_paisa: 77000000,
-    z_score: 4.6,
+    fraud_probability: 82.0,
     flags_en: [
       "Received 2 unrecorded Nabil Bank outflows (NABIL-9922 & NABIL-9930)",
       "Not registered as an approved cooperative vendor or borrower",
@@ -127,7 +127,7 @@ const NODE_META: Record<string, CollusionNodeMeta> = {
     role_ne: "प्रमाणित स्वच्छ बचतकर्ता (तुलना)",
     risk: "CLEAN",
     exposure_paisa: 10000000,
-    z_score: 0.4,
+    fraud_probability: 8.5,
     flags_en: [
       "Zero insider ties; independent verified peer guarantor (M0021)",
       "Normal monthly savings velocity (Z-score 0.4σ)",
@@ -145,7 +145,7 @@ const NODE_META: Record<string, CollusionNodeMeta> = {
     role_ne: "प्रमाणित सहकर्मी जमानतकर्ता",
     risk: "CLEAN",
     exposure_paisa: 18000000,
-    z_score: 0.2,
+    fraud_probability: 6.0,
     flags_en: [
       "5-year clean repayment & regular savings record",
       "Compliant independent peer guarantee",
@@ -476,23 +476,23 @@ export default function CollusionGraph({
                     : "text-[#991B1B]"
                 }`}
               >
-                {formatNPR(selectedMeta.exposure_paisa)}
+                {formatNPR(selectedMeta.exposure_paisa, lang)}
               </p>
             </div>
 
-            <div className="rounded-2xl border-2 border-neutral-200 bg-[#FAFAF8] p-3">
+                       <div className="rounded-2xl border-2 border-neutral-200 bg-[#FAFAF8] p-3">
               <p className="text-[11px] font-bold text-neutral-700">
-                {t("विसंगति Z-Score", "Anomaly Z-Score")}
+                {t("जोखिम सम्भावना (IF + Graph)", "Risk Probability (IF + Graph)")}
               </p>
               <p
                 className={`mt-1 text-sm font-extrabold ${
-                  selectedMeta.z_score >= 3
+                  selectedMeta.fraud_probability >= 55
                     ? "text-[#991B1B]"
                     : "text-[#14532D]"
                 }`}
               >
-                {selectedMeta.z_score >= 3 ? "⚠ " : "✓ "}
-                {selectedMeta.z_score.toFixed(1)}σ
+                {selectedMeta.fraud_probability >= 55 ? "⚠ " : "✓ "}
+                {localizeDigits(selectedMeta.fraud_probability.toFixed(1), lang)}%
               </p>
             </div>
           </div>

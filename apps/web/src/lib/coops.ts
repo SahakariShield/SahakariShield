@@ -41,9 +41,6 @@ export const BRAND_THEME = {
   pageBg: "bg-[#F3F5F9]",
 };
 
-/**
- * Color-blind-safe Income (Green) & Loss/Debt (Red) semantic tokens.
- */
 export const FINANCE_THEME = {
   incomeBg: "bg-[#ECFDF5]",
   incomeBorder: "border-[#15803D]",
@@ -80,8 +77,8 @@ const VERIFIED_COOPS: Record<string, VerifiedCoop> = {
       softBorder: "border-[#C09840]",
     },
     stats: {
-      total_deposits_paisa: 4850000000, // NPR 4,85,00,000.00
-      primary_capital_paisa: 420000000, // NPR 42,00,000.00
+      total_deposits_paisa: 4850000000, 
+      primary_capital_paisa: 420000000, 
       liquidity_pct: 18.4,
       npl_pct: 3.1,
       members_count: 1420,
@@ -110,7 +107,7 @@ const VERIFIED_COOPS: Record<string, VerifiedCoop> = {
       softBorder: "border-[#C09840]",
     },
     stats: {
-      total_deposits_paisa: 34500000, // NPR 3,45,000.00
+      total_deposits_paisa: 34500000, 
       primary_capital_paisa: 6000000,
       liquidity_pct: 24.5,
       npl_pct: 0.0,

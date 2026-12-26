@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ResponsiveContainer,
   PieChart,
@@ -24,6 +24,7 @@ import {
   History,
   Download,
   Printer,
+  HeartHandshake,
 } from "lucide-react";
 import {
   apiFetch,
@@ -38,11 +39,22 @@ import {
   FINANCE_THEME,
   getVerifiedCoop,
 } from "@/lib/coops";
+import {
+  buildCollusionSignals,
+  riskTierLabel,
+  RiskTier,
+  scoreCooperative,
+  scoreMembers,
+  scoreTransactions,
+} from "@/lib/fraudEngine";
 import { useLanguage } from "@/lib/i18n";
 import {
+  computeCoopLiveStats,
   computeMemberLiveBalances,
+  getAllVerifiedMembers,
   getLiveTransactions,
   LiveTransaction,
+  MemberRecord,
   resolveSessionMember,
   subscribeLiveLedger,
 } from "@/lib/liveStore";
@@ -94,9 +106,20 @@ const DEFAULT_EXPOSURE_WEIGHTS = [
   },
 ];
 
+function simpleSafetyStyle(tier: RiskTier): string {
+  if (tier === "CRITICAL" || tier === "HIGH") {
+    return "border-[#B91C1C] bg-[#FEF2F2] text-[#991B1B]";
+  }
+  if (tier === "MEDIUM") {
+    return "border-[#C09840] bg-[#FDF8EC] text-[#0C2641]";
+  }
+  return "border-[#15803D] bg-[#ECFDF5] text-[#14532D]";
+}
+
 export default function MemberDashboardPage() {
   const { lang, t } = useLanguage();
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [allMembers, setAllMembers] = useState<MemberRecord[]>([]);
   const [liveTxs, setLiveTxs] = useState<LiveTransaction[]>([]);
   const [apiSavingsOverride, setApiSavingsOverride] = useState<number | null>(
     null
@@ -119,19 +142,28 @@ export default function MemberDashboardPage() {
     const auth = getAuth();
     setSession(auth);
 
-    const syncLedger = () => setLiveTxs(getLiveTransactions());
+    const syncLedger = () => {
+      setAllMembers(getAllVerifiedMembers());
+      setLiveTxs(getLiveTransactions());
+    };
     syncLedger();
     const unsub = subscribeLiveLedger(syncLedger);
 
     buildDemoVerifiedReceipt().then(setReceiptBundle);
 
-    apiFetch<{ member_savings_paisa?: number }>("/member/me/exposure").then(
-      (res) => {
-        if (res.ok && typeof res.data?.member_savings_paisa === "number") {
-          setApiSavingsOverride(res.data.member_savings_paisa);
-        }
+    apiFetch<{ member_savings_paisa?: number; total_savings_paisa?: number }>(
+      "/member/me/exposure"
+    ).then((res) => {
+      const val =
+        typeof res.data?.member_savings_paisa === "number"
+          ? res.data.member_savings_paisa
+          : typeof res.data?.total_savings_paisa === "number"
+          ? res.data.total_savings_paisa
+          : null;
+      if (res.ok && val !== null) {
+        setApiSavingsOverride(val);
       }
-    );
+    });
 
     return unsub;
   }, []);
@@ -153,6 +185,70 @@ export default function MemberDashboardPage() {
     effectiveBaseSavings,
     activeMember.base_debt_paisa,
     liveTxs
+  );
+
+  const coopLiveStats = useMemo(
+    () =>
+      computeCoopLiveStats(
+        coop.stats.total_deposits_paisa,
+        coop.stats.liquidity_pct,
+        liveTxs
+      ),
+    [coop.stats.total_deposits_paisa, coop.stats.liquidity_pct, liveTxs]
+  );
+
+  // Silent background Isolation Forest + Collusion Graph safety check
+  const safetyCheck = useMemo(() => {
+    const directory =
+      allMembers.some(
+        (m) => m.member_id.toUpperCase() === activeMember.member_id.toUpperCase()
+      )
+        ? allMembers
+        : [...allMembers, activeMember];
+
+    const collusionSignals = buildCollusionSignals(directory, liveTxs);
+    const txScores = scoreTransactions(
+      liveTxs,
+      directory,
+      coop.stats.primary_capital_paisa,
+      collusionSignals
+    );
+    const memberScores = scoreMembers(
+      directory,
+      liveTxs,
+      txScores,
+      collusionSignals
+    );
+    const coopScore = scoreCooperative(
+      directory,
+      liveTxs,
+      txScores,
+      memberScores,
+      collusionSignals,
+      {
+        liquidityPct: coopLiveStats.liquidityPct,
+        nplPct: coop.stats.npl_pct,
+      }
+    );
+    const myScore = memberScores.get(activeMember.member_id);
+    return { txScores, myScore, coopScore };
+  }, [
+    allMembers,
+    activeMember,
+    liveTxs,
+    coop.stats.primary_capital_paisa,
+    coop.stats.npl_pct,
+    coopLiveStats.liquidityPct,
+  ]);
+
+  const myTier: RiskTier = safetyCheck.myScore?.tier ?? "LOW";
+  const mySafetyPct = Math.max(
+    1,
+    Math.min(99, Math.round(100 - (safetyCheck.myScore?.fraud_probability ?? 6)))
+  );
+  const coopSafetyPct = Math.max(
+    1,
+    Math.min(99, Math.round(100 - safetyCheck.coopScore.coop_fraud_probability))
   );
 
   const totalSavingsPaisa = memberLive.savingsPaisa;
@@ -341,12 +437,12 @@ export default function MemberDashboardPage() {
               <p className="mt-1.5 text-xs font-bold text-neutral-800">
                 {totalSavingsPaisa > 0
                   ? t(
-                      "✓ दैनिक मर्कल लेजरमा लाइभ अद्यावधिक",
-                      "✓ Live synced with cooperative Merkle ledger"
+                      "✓ सहकारी लेजरमा लाइभ अद्यावधिक",
+                      "✓ Live synced with cooperative ledger"
                     )
                   : t(
                       `नयाँ खाता (${localizeDigits(activeMember.member_id, lang)}) — पहिलो बचत जम्मा गर्न काउन्टरमा जानुहोस्`,
-                      `Fresh account (${activeMember.member_id}) — post a deposit on Teller/Manager to fund`
+                      `Fresh account (${activeMember.member_id}) — deposit at counter to fund`
                     )}
               </p>
             </div>
@@ -407,6 +503,75 @@ export default function MemberDashboardPage() {
                       "0 Shares • Purchase membership share at counter"
                     )}
               </p>
+            </div>
+          </div>
+
+          {/* SIMPLE, ELDERLY-FRIENDLY ACCOUNT & COOPERATIVE SAFETY BAR */}
+          <div className="border-t-2 border-neutral-200 bg-[#F8FAFC] px-6 py-4 sm:px-8">
+            <div className="grid gap-3 md:grid-cols-2">
+              <div
+                className={`flex items-center justify-between gap-3 rounded-2xl border-2 px-4 py-3 ${simpleSafetyStyle(
+                  myTier
+                )}`}
+              >
+                <div className="flex items-center gap-3">
+                  <ShieldCheck className="h-7 w-7 shrink-0" />
+                  <div>
+                    <p className="text-sm font-extrabold">
+                      {t("तपाईंको खाताको सुरक्षा जाँच", "Your Account Safety Check")}
+                    </p>
+                    <p className="text-xs font-bold">
+                      {lang === "ne"
+                        ? safetyCheck.myScore?.simple_status_ne ||
+                          "खाता सुरक्षित र सामान्य छ"
+                        : safetyCheck.myScore?.simple_status_en ||
+                          "Account looks safe & clean"}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <p className="text-lg font-extrabold">
+                    {localizeDigits(mySafetyPct, lang)}%
+                  </p>
+                  <p className="text-[11px] font-bold">
+                    {t("सुरक्षा स्तर", "Safety Score")}
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className={`flex items-center justify-between gap-3 rounded-2xl border-2 px-4 py-3 ${simpleSafetyStyle(
+                  safetyCheck.coopScore.tier
+                )}`}
+              >
+                <div className="flex items-center gap-3">
+                  <HeartHandshake className="h-7 w-7 shrink-0" />
+                  <div>
+                    <p className="text-sm font-extrabold">
+                      {t("सहकारीको समग्र स्वास्थ्य", "Cooperative Safety Health")}
+                    </p>
+                    <p className="text-xs font-bold">
+                      {safetyCheck.coopScore.tier === "LOW"
+                        ? t(
+                            "सबै बचत र नगद अनुपात सुरक्षित सीमाभित्र छन्",
+                            "Savings and cash reserves are within safe limits"
+                          )
+                        : t(
+                            "लेखा सुपरीवेक्षण समितिले नियमित निगरानी गरिरहेको छ",
+                            "Under active review by the Audit Committee"
+                          )}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <p className="text-lg font-extrabold">
+                    {localizeDigits(coopSafetyPct, lang)}%
+                  </p>
+                  <p className="text-[11px] font-bold">
+                    {riskTierLabel(safetyCheck.coopScore.tier, lang)}
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -503,6 +668,9 @@ export default function MemberDashboardPage() {
                     <th className="px-3 py-2.5">{t("रसिद / Ref", "ID / Ref")}</th>
                     <th className="px-3 py-2.5">{t("प्रयोजन", "Purpose")}</th>
                     <th className="px-3 py-2.5">{t("माध्यम", "Channel")}</th>
+                    <th className="px-3 py-2.5 text-center">
+                      {t("सुरक्षा जाँच", "Safety")}
+                    </th>
                     <th className="px-3 py-2.5 text-right">{t("रकम", "Amount")}</th>
                   </tr>
                 </thead>
@@ -511,6 +679,8 @@ export default function MemberDashboardPage() {
                     const isPositive =
                       tx.transaction_type === "DEPOSIT" ||
                       tx.transaction_type === "LOAN_REPAYMENT";
+                    const txAssessment = safetyCheck.txScores.get(tx.id);
+                    const tier: RiskTier = txAssessment?.tier ?? "LOW";
                     return (
                       <tr key={tx.id}>
                         <td className="px-3 py-3 font-mono text-xs font-bold text-[#0C2641]">
@@ -525,6 +695,17 @@ export default function MemberDashboardPage() {
                         </td>
                         <td className="px-3 py-3 text-xs font-bold text-neutral-700">
                           {tx.payment_channel}
+                        </td>
+                        <td className="px-3 py-3 text-center">
+                          <span
+                            className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-extrabold ${simpleSafetyStyle(
+                              tier
+                            )}`}
+                          >
+                            {tier === "LOW"
+                              ? t("✓ सामान्य", "✓ Normal")
+                              : t("समीक्षा", "Check")}
+                          </span>
                         </td>
                         <td
                           className={`px-3 py-3 text-right font-extrabold ${
@@ -673,8 +854,8 @@ export default function MemberDashboardPage() {
                   </h2>
                   <p className="mt-0.5 text-xs font-semibold text-neutral-700">
                     {t(
-                      "इन्टरनेट (Wi-Fi) बन्द हुँदा पनि ब्राउजरमै SHA-256 जाँच हुन्छ",
-                      "Runs pure WebCrypto SHA-256 in your browser — works with Wi-Fi OFF"
+                      "इन्टरनेट (Wi-Fi) बन्द हुँदा पनि तपाईंको रसिद सही छ कि छैन जाँच हुन्छ",
+                      "Verifies your receipt right inside your browser — even with Wi-Fi OFF"
                     )}
                   </p>
                 </div>
@@ -694,8 +875,8 @@ export default function MemberDashboardPage() {
                   </p>
                   <p className="mt-1.5 text-xs font-semibold text-neutral-700">
                     {t(
-                      `पहिलो बचत जम्मा भएपछि तपाईंको SHA-256 मर्कल रसिद यहाँ देखिनेछ (${localizeDigits(activeMember.member_id, lang)})।`,
-                      `Once your first deposit is recorded for ${activeMember.member_id}, your offline SHA-256 Merkle receipt will appear here.`
+                      `पहिलो बचत जम्मा भएपछि तपाईंको डिजिटल रसिद यहाँ देखिनेछ (${localizeDigits(activeMember.member_id, lang)})।`,
+                      `Once your first deposit is recorded for ${activeMember.member_id}, your offline receipt will appear here.`
                     )}
                   </p>
                 </div>
@@ -725,7 +906,7 @@ export default function MemberDashboardPage() {
                       </div>
                       <div className="border-t border-neutral-300 pt-2">
                         <p className="font-bold text-neutral-700">
-                          {t("मर्कल रुट (Anchored Root):", "Anchored Merkle Root:")}
+                          {t("डिजिटल छाप (Receipt Seal):", "Digital Receipt Seal:")}
                         </p>
                         <p className="mt-0.5 break-all font-mono text-[11px] font-bold text-[#0C2641]">
                           {receiptBundle.anchored_merkle_root}
@@ -783,22 +964,22 @@ export default function MemberDashboardPage() {
                             {verifyOutcome.verified
                               ? t(
                                   "✓ प्रमाणित! रसिदमा कुनै छेडछाड भएको छैन",
-                                  "✓ VERIFIED! Receipt matches Merkle Root"
+                                  "✓ VERIFIED! Receipt is genuine"
                                 )
                               : t(
                                   "⚠ सावधान! रसिदको रकम बदलिएको पाइयो",
-                                  "⚠ TAMPER DETECTED! Hash mismatch"
+                                  "⚠ TAMPER DETECTED! Amount mismatch"
                                 )}
                           </p>
                           <p className="mt-1 font-semibold text-neutral-800">
                             {tamperSimulated
                               ? t(
-                                  "बदलिएको रकम (रु. ५०,०००) को ह्यास आधिकारिक रुटसँग मिलेन।",
-                                  "Altered receipt amount produced a different SHA-256 root."
+                                  "बदलिएको रकम (रु. ५०,०००) को डिजिटल छाप मिलेन।",
+                                  "Altered receipt amount did not match the sealed record."
                                 )
                               : t(
-                                  `स्थानीय WebCrypto ले ${localizeDigits(verifyOutcome.stepsChecked, lang)} मर्कल चरण प्रमाणित गर्यो।`,
-                                  `Browser WebCrypto verified ${verifyOutcome.stepsChecked} Merkle proof steps locally.`
+                                  `तपाईंको रसिद ${localizeDigits(verifyOutcome.stepsChecked, lang)} तहमा प्रमाणित भयो।`,
+                                  `Your receipt passed all ${verifyOutcome.stepsChecked} offline security checks.`
                                 )}
                           </p>
                         </div>
@@ -866,7 +1047,7 @@ export default function MemberDashboardPage() {
                   {t("कुल बचत कोष", "Total Cooperative Deposits")}
                 </p>
                 <p className="mt-1 text-base font-extrabold text-[#14532D]">
-                  {formatNPR(coop.stats.total_deposits_paisa, lang)}
+                  {formatNPR(coopLiveStats.depositsPaisa, lang)}
                 </p>
               </div>
               <div className="rounded-xl border-2 border-[#1F3D61]/30 bg-[#F8FAFC] p-3.5">
@@ -882,7 +1063,7 @@ export default function MemberDashboardPage() {
                   {t("तरलता अनुपात (Liquidity)", "Liquidity Ratio")}
                 </p>
                 <p className="mt-1 text-base font-extrabold text-[#14532D]">
-                  ✓ {localizeDigits(coop.stats.liquidity_pct, lang)}% ({"≥ "}
+                  ✓ {localizeDigits(coopLiveStats.liquidityPct, lang)}% ({"≥ "}
                   {localizeDigits(15, lang)}%)
                 </p>
               </div>

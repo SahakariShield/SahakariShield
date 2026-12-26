@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Landmark,
   ShieldCheck,
+  ShieldAlert,
   TrendingUp,
   Percent,
   Activity,
@@ -36,6 +37,14 @@ import {
   FINANCE_THEME,
   getVerifiedCoop,
 } from "@/lib/coops";
+import {
+  buildCollusionSignals,
+  riskTierLabel,
+  RiskTier,
+  scoreCooperative,
+  scoreMembers,
+  scoreTransactions,
+} from "@/lib/fraudEngine";
 import { useLanguage } from "@/lib/i18n";
 import {
   addLiveTransaction,
@@ -48,6 +57,7 @@ import {
   GuarantorRole,
   isDuplicateReference,
   LiveTransaction,
+  MemberRecord,
   PaymentChannel,
   resetLiveTransactions,
   subscribeLiveLedger,
@@ -72,11 +82,19 @@ interface ReconResult {
   leaks: ReconLeak[];
 }
 
+function tierBadgeClass(tier: RiskTier): string {
+  if (tier === "CRITICAL") return "border-[#B91C1C] bg-[#991B1B] text-white";
+  if (tier === "HIGH") return "border-[#B91C1C] bg-[#FEF2F2] text-[#991B1B]";
+  if (tier === "MEDIUM") return "border-[#C09840] bg-[#FDF8EC] text-[#0C2641]";
+  return "border-[#15803D] bg-[#ECFDF5] text-[#14532D]";
+}
+
 export default function ManagerPage() {
   const { lang, t } = useLanguage();
   const [session, setSession] = useState<AuthSession | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>("transactions");
 
+  const [verifiedMembers, setVerifiedMembers] = useState<MemberRecord[]>([]);
   const [ledgerTxs, setLedgerTxs] = useState<LiveTransaction[]>([]);
   const [merkleRoot, setMerkleRoot] = useState(
     "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
@@ -111,7 +129,10 @@ export default function ManagerPage() {
 
   useEffect(() => {
     setSession(getAuth());
-    const sync = () => setLedgerTxs(getLiveTransactions());
+    const sync = () => {
+      setVerifiedMembers(getAllVerifiedMembers());
+      setLedgerTxs(getLiveTransactions());
+    };
     sync();
     return subscribeLiveLedger(sync);
   }, []);
@@ -119,7 +140,6 @@ export default function ManagerPage() {
   const coop =
     getVerifiedCoop(session?.coop_slug) || getVerifiedCoop(DEFAULT_COOP_SLUG)!;
 
-  const verifiedMembers = getAllVerifiedMembers();
   const matchedMember = getVerifiedMember(memberId);
   const matchedGuarantor =
     guarantorRole !== "NONE" ? getVerifiedMember(guarantorMemberId) : null;
@@ -144,6 +164,102 @@ export default function ManagerPage() {
   const singleObligorCapPaisa = Math.floor((primaryCapitalPaisa * 15) / 100);
 
   const amountPaisa = nprToPaisa(amountNPR);
+
+  // Live Isolation Forest + Collusion Graph scoring across ledger & draft preview
+  const fraudModel = useMemo(() => {
+    const collusionSignals = buildCollusionSignals(verifiedMembers, ledgerTxs);
+    const txScores = scoreTransactions(
+      ledgerTxs,
+      verifiedMembers,
+      primaryCapitalPaisa,
+      collusionSignals
+    );
+    const memberScores = scoreMembers(
+      verifiedMembers,
+      ledgerTxs,
+      txScores,
+      collusionSignals
+    );
+    const coopScore = scoreCooperative(
+      verifiedMembers,
+      ledgerTxs,
+      txScores,
+      memberScores,
+      collusionSignals,
+      {
+        liquidityPct: liveStats.liquidityPct,
+        nplPct,
+      }
+    );
+
+    // Score the live draft currently typed in the form before commit
+    const draftTx: LiveTransaction = {
+      id: "DRAFT-PREVIEW",
+      coop_slug: coop.slug,
+      timestamp: "Now",
+      member_id: memberId.trim().toUpperCase() || "M0014",
+      member_name: matchedMember?.name_en || "Unknown",
+      transaction_type: txType,
+      payment_channel: channel,
+      amount_paisa: amountPaisa,
+      reference_no: referenceNo.trim().toUpperCase() || "DRAFT",
+      purpose: purpose.trim() || "Draft Entry",
+      guarantor_role:
+        guarantorRole !== "NONE" && matchedGuarantor?.role === "BOARD_DIRECTOR"
+          ? "BOARD_DIRECTOR"
+          : guarantorRole,
+      guarantor_member_id:
+        guarantorRole !== "NONE"
+          ? guarantorMemberId.trim().toUpperCase()
+          : undefined,
+      interest_spread_pct:
+        txType === "LOAN_DISBURSEMENT"
+          ? parseFloat(interestSpread) || 0
+          : undefined,
+      tenure_months:
+        txType === "LOAN_DISBURSEMENT"
+          ? parseInt(tenureMonths, 10) || 12
+          : undefined,
+      collateral_type: txType === "LOAN_DISBURSEMENT" ? collateralType : "NONE",
+      status: "COMMITTED",
+    };
+
+    const previewTxs = [draftTx, ...ledgerTxs];
+    const previewSignals = buildCollusionSignals(verifiedMembers, previewTxs);
+    const previewScores = scoreTransactions(
+      previewTxs,
+      verifiedMembers,
+      primaryCapitalPaisa,
+      previewSignals
+    );
+    const draftAssessment = previewScores.get("DRAFT-PREVIEW");
+
+    return { txScores, memberScores, coopScore, draftAssessment };
+  }, [
+    verifiedMembers,
+    ledgerTxs,
+    primaryCapitalPaisa,
+    liveStats.liquidityPct,
+    nplPct,
+    coop.slug,
+    memberId,
+    matchedMember,
+    matchedGuarantor,
+    txType,
+    channel,
+    amountPaisa,
+    referenceNo,
+    purpose,
+    guarantorRole,
+    guarantorMemberId,
+    interestSpread,
+    tenureMonths,
+    collateralType,
+  ]);
+
+  const selectedMemberRisk = matchedMember
+    ? fraudModel.memberScores.get(matchedMember.member_id)
+    : undefined;
 
   const isDuplicateRef = isDuplicateReference(referenceNo, ledgerTxs);
   const isOverdraft =
@@ -733,6 +849,7 @@ export default function ManagerPage() {
       `Total Deposits: ${formatNPR(liveStats.depositsPaisa, "en")}`,
       `Primary Capital: ${formatNPR(primaryCapitalPaisa, "en")}`,
       `Liquidity Ratio: ${liveStats.liquidityPct}% | NPL Ratio: ${nplPct}%`,
+      `Anomaly Risk Signal (IF + Collusion Graph): ${fraudModel.coopScore.coop_fraud_probability}%`,
       `Latest Sealed Merkle Root: ${merkleRoot}`,
       `Total Ledger Entries Recorded: ${ledgerTxs.length}`,
       "Statutory Alignment: Nepal Cooperatives Act, 2017 & NRB Regulatory Sandbox Annex 2.",
@@ -771,8 +888,8 @@ export default function ManagerPage() {
             </h1>
             <p className="mt-0.5 text-sm font-semibold text-[#E5D3A3]">
               {t(
-                "EMMA कानुनी गेट, सदस्य KYC जाँच, बैंक CSV मिलान र NCRA प्रतिवेदन",
-                "EMMA Law Gate, Member KYC & Overdraft Guards, Bank CSV Recon & NCRA Exports"
+                "EMMA कानुनी गेट, Isolation Forest + Collusion Graph जोखिम जाँच र बैंक CSV मिलान",
+                "EMMA Law Gate, Isolation Forest + Collusion Graph Risk Screening & Bank CSV Recon"
               )}
             </p>
           </div>
@@ -814,20 +931,20 @@ export default function ManagerPage() {
           </div>
         )}
 
-        {/* 5 LIVE-RECALCULATING KPI CARDS */}
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        {/* 6 LIVE KPI CARDS (INCLUDING COOP FRAUD PROBABILITY) */}
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           <div
             className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`}
           >
             <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
-              <span>{t("कुल बचत (लाइभ)", "Total Deposits (Live)")}</span>
+              <span>{t("कुल बचत (लाइभ)", "Total Deposits")}</span>
               <Landmark className="h-4 w-4 text-[#14532D]" />
             </div>
-            <p className="mt-2 whitespace-nowrap text-base font-extrabold text-[#14532D] xl:text-lg">
+            <p className="mt-2 whitespace-nowrap text-base font-extrabold text-[#14532D]">
               + {formatNPR(liveStats.depositsPaisa, lang)}
             </p>
-            <p className="mt-1 text-xs font-bold text-neutral-800">
-              ✓ {t("१५× पूँजी सीमा भित्र", "Within 15× capital limit")}
+            <p className="mt-1 text-[11px] font-bold text-neutral-800">
+              ✓ {t("१५× सीमा भित्र", "Within 15× cap")}
             </p>
           </div>
 
@@ -836,11 +953,11 @@ export default function ManagerPage() {
               <span>{t("प्राथमिक पूँजी", "Primary Capital")}</span>
               <TrendingUp className="h-4 w-4 text-[#C09840]" />
             </div>
-            <p className="mt-2 whitespace-nowrap text-base font-extrabold text-[#0C2641] xl:text-lg">
+            <p className="mt-2 whitespace-nowrap text-base font-extrabold text-[#0C2641]">
               {formatNPR(primaryCapitalPaisa, lang)}
             </p>
-            <p className="mt-1 text-xs font-bold text-neutral-700">
-              {t("१५% कर्जा सीमा:", "15% Cap:")}{" "}
+            <p className="mt-1 text-[11px] font-bold text-neutral-700">
+              {t("१५% सीमा:", "15% Cap:")}{" "}
               {formatNPR(singleObligorCapPaisa, lang)}
             </p>
           </div>
@@ -853,7 +970,7 @@ export default function ManagerPage() {
             }`}
           >
             <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
-              <span>{t("तरलता अनुपात (लाइभ)", "Liquidity Ratio (Live)")}</span>
+              <span>{t("तरलता अनुपात", "Liquidity Ratio")}</span>
               <Percent
                 className={`h-4 w-4 ${
                   liveStats.liquidityPct >= 15
@@ -872,33 +989,69 @@ export default function ManagerPage() {
               {liveStats.liquidityPct >= 15 ? "✓" : "⚠"}{" "}
               {localizeDigits(liveStats.liquidityPct, lang)}%
             </p>
-            <p className="mt-1 text-xs font-bold text-neutral-800">
-              {t("न्यूनतम ≥ १५% सुरक्षित", "Statutory floor ≥ 15%")}
+            <p className="mt-1 text-[11px] font-bold text-neutral-800">
+              {t("न्यूनतम ≥ १५%", "Floor ≥ 15%")}
             </p>
           </div>
 
           <div className="rounded-2xl border-2 border-[#1F3D61]/30 bg-white p-4">
             <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
-              <span>{t("निष्क्रिय कर्जा (NPL)", "NPL Ratio")}</span>
+              <span>{t("निष्क्रिय कर्जा", "NPL Ratio")}</span>
               <Activity className="h-4 w-4 text-[#1F3D61]" />
             </div>
             <p className="mt-2 text-xl font-extrabold text-[#14532D]">
               ✓ {localizeDigits(nplPct, lang)}%
             </p>
-            <p className="mt-1 text-xs font-bold text-neutral-700">
+            <p className="mt-1 text-[11px] font-bold text-neutral-700">
               {t("लक्ष्य", "Target")} {"<"} {localizeDigits("5.0", lang)}% NCRA
+            </p>
+          </div>
+
+          {/* LIVE COOP ANOMALY RISK CARD (IF + COLLUSION GRAPH) */}
+          <div
+            className={`rounded-2xl border-2 p-4 ${
+              fraudModel.coopScore.tier === "LOW"
+                ? `${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`
+                : fraudModel.coopScore.tier === "MEDIUM"
+                ? `${FINANCE_THEME.warningBg} ${FINANCE_THEME.warningBorder}`
+                : `${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
+              <span>{t("जोखिम सम्भावना", "Risk Signal")}</span>
+              <ShieldAlert className="h-4 w-4 text-[#C09840]" />
+            </div>
+            <p
+              className={`mt-2 text-xl font-extrabold ${
+                fraudModel.coopScore.tier === "LOW"
+                  ? "text-[#14532D]"
+                  : fraudModel.coopScore.tier === "MEDIUM"
+                  ? "text-[#0C2641]"
+                  : "text-[#991B1B]"
+              }`}
+            >
+              {localizeDigits(
+                fraudModel.coopScore.coop_fraud_probability.toFixed(1),
+                lang
+              )}
+              %
+            </p>
+            <p className="mt-1 text-[11px] font-bold text-neutral-800">
+              {riskTierLabel(fraudModel.coopScore.tier, lang)} •{" "}
+              {localizeDigits(fraudModel.coopScore.collusion_edge_count, lang)}{" "}
+              {t("लिङ्क", "links")}
             </p>
           </div>
 
           <div className="rounded-2xl border-2 border-[#C09840] bg-gradient-to-br from-[#FDF8EC] to-white p-4">
             <div className="flex items-center justify-between text-xs font-extrabold text-[#0C2641]">
-              <span>{t("मर्कल रुट सिल", "Last Merkle Root")}</span>
+              <span>{t("मर्कल रुट सिल", "Merkle Root")}</span>
               <ShieldCheck className="h-4 w-4 text-[#C09840]" />
             </div>
             <p className="mt-2 font-mono text-xs font-extrabold text-[#0C2641]">
-              {merkleRoot.slice(0, 14)}...
+              {merkleRoot.slice(0, 12)}...
             </p>
-            <p className="mt-1 text-xs font-bold text-[#14532D]">
+            <p className="mt-1 text-[11px] font-bold text-[#14532D]">
               ✓ {localizeDigits(anchorTime, lang)}
             </p>
           </div>
@@ -1042,6 +1195,41 @@ export default function ManagerPage() {
                   </div>
                 </div>
 
+                {/* LIVE PRE-COMMIT FRAUD RISK PREVIEW */}
+                {fraudModel.draftAssessment && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 px-4 py-3 text-xs ${tierBadgeClass(
+                      fraudModel.draftAssessment.tier
+                    )}`}
+                  >
+                    <div>
+                      <p className="font-extrabold">
+                        {t(
+                          "लाइभ पूर्व-जोखिम जाँच (Isolation Forest + Collusion Graph)",
+                          "Live Pre-Commit Risk Preview (Isolation Forest + Collusion Graph)"
+                        )}
+                      </p>
+                      <p className="mt-0.5 font-semibold opacity-95">
+                        {lang === "ne"
+                          ? fraudModel.draftAssessment.simple_note_ne
+                          : fraudModel.draftAssessment.simple_note_en}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-lg font-extrabold">
+                        {localizeDigits(
+                          fraudModel.draftAssessment.fraud_probability.toFixed(1),
+                          lang
+                        )}
+                        %
+                      </p>
+                      <p className="text-[11px] font-bold">
+                        {riskTierLabel(fraudModel.draftAssessment.tier, lang)}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <datalist id="verified-members-list">
                   {verifiedMembers.map((m) => (
                     <option
@@ -1160,6 +1348,20 @@ export default function ManagerPage() {
                         <span className="text-[#0C2641]">
                           ✓ {localizeDigits(matchedMember.member_id, lang)} •{" "}
                           {localizeDigits(matchedMember.phone, lang)}
+                          {selectedMemberRisk && (
+                            <span
+                              className={`ml-2 inline-block rounded-full border px-2 py-0.5 text-[10px] ${tierBadgeClass(
+                                selectedMemberRisk.tier
+                              )}`}
+                            >
+                              {t("जोखिम:", "Risk:")}{" "}
+                              {localizeDigits(
+                                selectedMemberRisk.fraud_probability.toFixed(0),
+                                lang
+                              )}
+                              %
+                            </span>
+                          )}
                         </span>
                         <div className="flex flex-wrap gap-3">
                           <span className="text-[#14532D]">
@@ -1443,7 +1645,7 @@ export default function ManagerPage() {
                 </button>
               </form>
 
-              {/* LIVE HASH-CHAINED LEDGER FEED */}
+              {/* LIVE HASH-CHAINED LEDGER FEED WITH FRAUD RISK BADGES */}
               <div className="rounded-3xl border-2 border-[#1F3D61]/30 bg-white p-6 shadow-xs lg:col-span-5">
                 <div className="mb-4 flex items-center justify-between">
                   <h2 className="text-lg font-extrabold text-[#0C2641]">
@@ -1458,11 +1660,12 @@ export default function ManagerPage() {
                   </span>
                 </div>
 
-                <div className="max-h-[600px] space-y-3 overflow-y-auto pr-1">
+                <div className="max-h-[620px] space-y-3 overflow-y-auto pr-1">
                   {ledgerTxs.map((tx) => {
                     const isInflow =
                       tx.transaction_type === "DEPOSIT" ||
                       tx.transaction_type === "LOAN_REPAYMENT";
+                    const risk = fraudModel.txScores.get(tx.id);
                     return (
                       <div
                         key={tx.id}
@@ -1495,9 +1698,20 @@ export default function ManagerPage() {
                               {isInflow ? "+" : "-"}{" "}
                               {formatNPR(tx.amount_paisa, lang)}
                             </p>
-                            <span className="mt-1 inline-block rounded-full border border-[#15803D] bg-[#ECFDF5] px-2 py-0.5 text-[10px] font-extrabold text-[#14532D]">
-                              ✓ {tx.status}
-                            </span>
+                            {risk && (
+                              <span
+                                className={`mt-1 inline-block rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${tierBadgeClass(
+                                  risk.tier
+                                )}`}
+                              >
+                                {t("जोखिम", "Risk")}:{" "}
+                                {localizeDigits(
+                                  risk.fraud_probability.toFixed(0),
+                                  lang
+                                )}
+                                %
+                              </span>
+                            )}
                           </div>
                         </div>
 
@@ -1505,12 +1719,14 @@ export default function ManagerPage() {
                           <span>{localizeDigits(tx.id, lang)}</span>
                           <span>Ref: {localizeDigits(tx.reference_no, lang)}</span>
                           <span>{tx.payment_channel}</span>
-                          {tx.tenure_months && (
-                            <span>
-                              {localizeDigits(tx.tenure_months, lang)}m
+                          {risk && (
+                            <span className="font-sans font-bold text-[#0C2641]">
+                              •{" "}
+                              {lang === "ne"
+                                ? risk.simple_note_ne
+                                : risk.simple_note_en}
                             </span>
                           )}
-                          <span>{localizeDigits(tx.timestamp, lang)}</span>
                         </div>
                       </div>
                     );
