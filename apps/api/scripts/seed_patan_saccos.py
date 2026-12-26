@@ -1,62 +1,393 @@
-"""Idempotent deterministic demo seed; run after Alembic migrations."""
-import asyncio,hashlib,os,random
-from datetime import datetime,timedelta,timezone,date
-from sqlalchemy import select,func
+"""Idempotent deterministic demo seed; run after Alembic migrations.
+
+The seed utility deliberately uses the PostgreSQL admin connection because
+tenant tables enforce RLS and the fixture creates multiple tenants in one run.
+Never expose the admin connection string outside local development.
+"""
+import asyncio
+import hashlib
+import os
+import random
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
 from app.core.auth import hash_password
-from app.core.db import AsyncSessionLocal
-from app.models import Cooperative,User,Member,Loan,LedgerEntry
+from app.models import (
+    BankStatementRow,
+    ComplianceAlert,
+    Cooperative,
+    LedgerEntry,
+    Loan,
+    Member,
+    User,
+)
+
 random.seed(42)
-DEMO_PASSWORD=os.getenv("DEMO_PASSWORD","ChangeMe-Local-Demo-2026!")
-async def seed():
- async with AsyncSessionLocal() as db:
-  async with db.begin():
-   patan=(await db.execute(select(Cooperative).where(Cooperative.name=="Patan Samudayik SACCOS"))).scalar_one_or_none()
-   if not patan:
-    patan=Cooperative(name="Patan Samudayik SACCOS",tenant_type="SACCOS",primary_capital_paisa=25000000000);db.add(patan);await db.flush()
-   aama=(await db.execute(select(Cooperative).where(Cooperative.name=="Patan Ward-12 Aama Samuha"))).scalar_one_or_none()
-   if not aama:
-    aama=Cooperative(name="Patan Ward-12 Aama Samuha",tenant_type="AAMA_SAMUHA",primary_capital_paisa=0);db.add(aama);await db.flush()
-   accounts=[("manager@patan.demo","MANAGER",patan.coop_id),("teller@patan.demo","TELLER",patan.coop_id),("auditor@patan.demo","ASC_AUDITOR",patan.coop_id),("sita@patan.demo","DEPOSITOR",patan.coop_id),("admin@aama.demo","AAMA_ADMIN",aama.coop_id)]
-   for email,role,cid in accounts:
-    if not (await db.execute(select(User).where(User.coop_id==cid,User.email==email))).scalar_one_or_none():
-     db.add(User(coop_id=cid,role=role,email=email,password_hash=hash_password(DEMO_PASSWORD)))
-   await db.flush()
-   members=(await db.execute(select(Member).where(Member.coop_id==patan.coop_id))).scalars().all()
-   if not members:
-    now=datetime.now(timezone.utc)
-    members=[Member(coop_id=patan.coop_id,full_name=("Sita Tamang" if i==42 else f"Demo Member {i:04d}"),joined_at=now-timedelta(days=540 if i==42 else random.randint(60,1800)),household_id=f"HH-{i//2:04d}",phone_hash=f"phone-{i:04d}",bank_acct_hash=f"bank-{i:04d}",is_director=(i==2),regular_savings_paisa=10000000 if i==42 else random.randint(50000000,100000000)) for i in range(1,201)]
-    db.add_all(members);await db.flush()
-   sita=next((m for m in members if m.full_name=="Sita Tamang"),None)
-   if sita: sita.regular_savings_paisa=10000000;sita.joined_at=datetime.now(timezone.utc)-timedelta(days=540)
-   has_loan=(await db.execute(select(Loan.loan_id).where(Loan.coop_id==patan.coop_id).limit(1))).first()
-   if not has_loan:
-    now=datetime.now(timezone.utc)
-    for i in range(450):
-     m=members[i%len(members)];db.add(Loan(coop_id=patan.coop_id,borrower_id=m.member_id,principal_paisa=random.randint(100000,2000000)*100,interest_rate_bps=1200,sector=["AGRICULTURE","TRADE","EDUCATION"][i%3],is_secured=i%3==0,ltv_bps=5000 if i%3==0 else None,disbursed_at=now-timedelta(days=random.randint(30,700))))
-    director=members[1]
-    for i in range(12):
-     m=members[(i+1)%len(members)];m.phone_hash="burner-ring-shared"
-     db.add(Loan(coop_id=patan.coop_id,borrower_id=m.member_id,principal_paisa=48000000,interest_rate_bps=1800,sector="TRADE",is_secured=False,disbursed_at=now-timedelta(days=20+i),guarantor_1_id=director.member_id))
-    for i in range(4):
-     m=members[80+i];db.add(Loan(coop_id=patan.coop_id,borrower_id=m.member_id,principal_paisa=35000000,interest_rate_bps=1600,sector="TRADE",is_secured=False,disbursed_at=now-timedelta(days=i),guarantor_1_id=director.member_id))
-   await db.flush()
-   # Matching 50 bank-statement demo payouts are inserted as a deterministic,
-   # hash-chained local fixture. Production ledger writes must use Member 1 append_entry.
-   ledger_exists=(await db.execute(select(LedgerEntry.ledger_id).where(LedgerEntry.coop_id==patan.coop_id).limit(1))).first()
-   if not ledger_exists:
-    maker=(await db.execute(select(User).where(User.coop_id==patan.coop_id,User.role=="TELLER"))).scalar_one()
-    checker=(await db.execute(select(User).where(User.coop_id==patan.coop_id,User.role=="MANAGER"))).scalar_one()
-    for i in range(50):
-     d=date(2026,12,1)+timedelta(days=i%24);amount=(1250+i*125)*100
-     prev=hashlib.sha256(b"SAHAKARISHIELD-DEMO-GENESIS").hexdigest() if i==0 else last_hash
-     material=f"{prev}|{i+1}|{d.isoformat()}|{amount}|BANK_TRANSFER".encode()
-     last_hash=hashlib.sha256(material).hexdigest()
-     db.add(LedgerEntry(coop_id=patan.coop_id,seq_no=i+1,business_date=d,entry_type="DEPOSIT",channel="BANK_TRANSFER",member_id=members[i].member_id,amount_paisa=amount,maker_user_id=maker.user_id,checker_user_id=checker.user_id,payload_json={"demo_bank_ref":f"BNK_DEMO_{i+1:03d}","demo_only":True},prev_hash=prev,entry_hash=last_hash))
-   aama_members=(await db.execute(select(Member).where(Member.coop_id==aama.coop_id))).scalars().all()
-   if not aama_members:
-    db.add_all([Member(coop_id=aama.coop_id,full_name=f"Aama Samuha Member {i:02d}",joined_at=datetime.now(timezone.utc)-timedelta(days=365-i),household_id=f"AAMA-HH-{i:02d}",regular_savings_paisa=0) for i in range(1,26)])
-   print("Seeded Patan SACCOS: 200 members, NPR 15 Cr target savings, 450 normal + 16 attack loans.")
-   print("Seeded Aama Samuha: 25 members; 50 demo bank transfers have matching hash-chained ledger rows.")
-   print(f"Demo login password: {DEMO_PASSWORD} (local demo only; override DEMO_PASSWORD before sharing).")
-   print("Signed Niural payroll proofs are not fabricated; waiting for Member 2's verifier/schema contract.")
-if __name__=="__main__": asyncio.run(seed())
+DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "ChangeMe-Local-Demo-2026!")
+ADMIN_DATABASE_URL = os.getenv("SEED_DATABASE_URL") or os.getenv("POSTGRES_ADMIN_URL")
+if not ADMIN_DATABASE_URL:
+    raise RuntimeError("Set SEED_DATABASE_URL or POSTGRES_ADMIN_URL for the demo seed.")
+SEED_DATABASE_URL = str(
+    make_url(ADMIN_DATABASE_URL).set(
+        database=os.getenv("SEED_DATABASE_NAME", "sahakarishield")
+    )
+)
+
+SEED_ENGINE = create_async_engine(SEED_DATABASE_URL, pool_pre_ping=True)
+SeedSessionLocal = async_sessionmaker(
+    bind=SEED_ENGINE,
+    expire_on_commit=False,
+    autoflush=False,
+)
+
+
+async def seed() -> None:
+    async with SeedSessionLocal() as db:
+        async with db.begin():
+            patan = (
+                await db.execute(
+                    select(Cooperative).where(
+                        Cooperative.name == "Patan Samudayik SACCOS"
+                    )
+                )
+            ).scalar_one_or_none()
+            if not patan:
+                patan = Cooperative(
+                    name="Patan Samudayik SACCOS",
+                    tenant_type="SACCOS",
+                    primary_capital_paisa=25_000_000_000,
+                )
+                db.add(patan)
+                await db.flush()
+
+            aama = (
+                await db.execute(
+                    select(Cooperative).where(
+                        Cooperative.name == "Patan Ward-12 Aama Samuha"
+                    )
+                )
+            ).scalar_one_or_none()
+            if not aama:
+                aama = Cooperative(
+                    name="Patan Ward-12 Aama Samuha",
+                    tenant_type="AAMA_SAMUHA",
+                    primary_capital_paisa=0,
+                )
+                db.add(aama)
+                await db.flush()
+
+            accounts = [
+                ("manager@patan.demo", "MANAGER", patan.coop_id),
+                ("teller@patan.demo", "TELLER", patan.coop_id),
+                ("auditor@patan.demo", "ASC_AUDITOR", patan.coop_id),
+                ("sita@patan.demo", "DEPOSITOR", patan.coop_id),
+                ("admin@aama.demo", "AAMA_ADMIN", aama.coop_id),
+            ]
+            for email, role, coop_id in accounts:
+                existing = (
+                    await db.execute(
+                        select(User).where(
+                            User.coop_id == coop_id,
+                            User.email == email,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if existing is None:
+                    db.add(
+                        User(
+                            coop_id=coop_id,
+                            role=role,
+                            email=email,
+                            password_hash=hash_password(DEMO_PASSWORD),
+                        )
+                    )
+            await db.flush()
+
+            members = (
+                await db.execute(
+                    select(Member).where(Member.coop_id == patan.coop_id)
+                )
+            ).scalars().all()
+            if not members:
+                now = datetime.now(timezone.utc)
+                members = [
+                    Member(
+                        coop_id=patan.coop_id,
+                        full_name=(
+                            "Sita Tamang" if index == 42
+                            else f"Demo Member {index:04d}"
+                        ),
+                        joined_at=now - timedelta(
+                            days=540 if index == 42 else random.randint(60, 1800)
+                        ),
+                        household_id=f"HH-{index // 2:04d}",
+                        phone_hash=f"phone-{index:04d}",
+                        bank_acct_hash=f"bank-{index:04d}",
+                        is_director=index == 2,
+                        regular_savings_paisa=(
+                            10_000_000
+                            if index == 42
+                            else random.randint(50_000_000, 100_000_000)
+                        ),
+                    )
+                    for index in range(1, 201)
+                ]
+                db.add_all(members)
+                await db.flush()
+
+            sita = next(
+                (member for member in members if member.full_name == "Sita Tamang"),
+                None,
+            )
+            if sita:
+                sita.regular_savings_paisa = 10_000_000
+                sita.joined_at = datetime.now(timezone.utc) - timedelta(days=540)
+                depositor = (
+                    await db.execute(
+                        select(User).where(
+                            User.coop_id == patan.coop_id,
+                            User.email == "sita@patan.demo",
+                        )
+                    )
+                ).scalar_one_or_none()
+                if depositor:
+                    depositor.member_id = sita.member_id
+
+            has_loan = (
+                await db.execute(
+                    select(Loan.loan_id)
+                    .where(Loan.coop_id == patan.coop_id)
+                    .limit(1)
+                )
+            ).first()
+            if not has_loan:
+                now = datetime.now(timezone.utc)
+                for index in range(450):
+                    member = members[index % len(members)]
+                    db.add(
+                        Loan(
+                            coop_id=patan.coop_id,
+                            borrower_id=member.member_id,
+                            principal_paisa=random.randint(100_000, 2_000_000) * 100,
+                            interest_rate_bps=1200,
+                            sector=["AGRICULTURE", "TRADE", "EDUCATION"][index % 3],
+                            is_secured=index % 3 == 0,
+                            ltv_bps=5000 if index % 3 == 0 else None,
+                            disbursed_at=now - timedelta(days=random.randint(30, 700)),
+                        )
+                    )
+
+                director = members[1]
+                for index in range(12):
+                    member = members[(index + 1) % len(members)]
+                    member.phone_hash = "burner-ring-shared"
+                    db.add(
+                        Loan(
+                            coop_id=patan.coop_id,
+                            borrower_id=member.member_id,
+                            principal_paisa=48_000_000,
+                            interest_rate_bps=1800,
+                            sector="TRADE",
+                            is_secured=False,
+                            disbursed_at=now - timedelta(days=20 + index),
+                            guarantor_1_id=director.member_id,
+                        )
+                    )
+                for index in range(4):
+                    member = members[80 + index]
+                    db.add(
+                        Loan(
+                            coop_id=patan.coop_id,
+                            borrower_id=member.member_id,
+                            principal_paisa=35_000_000,
+                            interest_rate_bps=1600,
+                            sector="TRADE",
+                            is_secured=False,
+                            disbursed_at=now - timedelta(days=index),
+                            guarantor_1_id=director.member_id,
+                        )
+                    )
+
+            ledger_exists = (
+                await db.execute(
+                    select(LedgerEntry.ledger_id)
+                    .where(LedgerEntry.coop_id == patan.coop_id)
+                    .limit(1)
+                )
+            ).first()
+            if not ledger_exists:
+                maker = (
+                    await db.execute(
+                        select(User).where(
+                            User.coop_id == patan.coop_id,
+                            User.role == "TELLER",
+                        )
+                    )
+                ).scalar_one()
+                checker = (
+                    await db.execute(
+                        select(User).where(
+                            User.coop_id == patan.coop_id,
+                            User.role == "MANAGER",
+                        )
+                    )
+                ).scalar_one()
+                last_hash = None
+                for index in range(50):
+                    business_date = date(2026, 12, 1) + timedelta(days=index % 24)
+                    amount = (1250 + index * 125) * 100
+                    previous_hash = (
+                        hashlib.sha256(b"SAHAKARISHIELD-DEMO-GENESIS").hexdigest()
+                        if last_hash is None
+                        else last_hash
+                    )
+                    material = (
+                        f"{previous_hash}|{index + 1}|{business_date.isoformat()}|"
+                        f"{amount}|BANK_TRANSFER"
+                    ).encode()
+                    last_hash = hashlib.sha256(material).hexdigest()
+                    db.add(
+                        LedgerEntry(
+                            coop_id=patan.coop_id,
+                            seq_no=index + 1,
+                            business_date=business_date,
+                            entry_type="DEPOSIT",
+                            channel="BANK_TRANSFER",
+                            member_id=members[index].member_id,
+                            amount_paisa=amount,
+                            maker_user_id=maker.user_id,
+                            checker_user_id=checker.user_id,
+                            payload_json={
+                                "demo_bank_ref": f"BNK_DEMO_{index + 1:03d}",
+                                "demo_only": True,
+                            },
+                            prev_hash=previous_hash,
+                            entry_hash=last_hash,
+                        )
+                    )
+
+            # Mirror the 50 synthetic ledger deposits as already-matched bank
+            # statement rows, plus one planted unmatched debit for the ASC queue.
+            await db.flush()
+            demo_entries = (
+                await db.execute(
+                    select(LedgerEntry).where(
+                        LedgerEntry.coop_id == patan.coop_id,
+                        LedgerEntry.entry_type == "DEPOSIT",
+                        LedgerEntry.channel == "BANK_TRANSFER",
+                    )
+                )
+            ).scalars().all()
+            existing_bank_refs = set(
+                (
+                    await db.execute(
+                        select(BankStatementRow.bank_ref).where(
+                            BankStatementRow.coop_id == patan.coop_id
+                        )
+                    )
+                ).scalars().all()
+            )
+            for entry in demo_entries:
+                bank_ref = entry.payload_json.get("demo_bank_ref")
+                if bank_ref and bank_ref not in existing_bank_refs:
+                    db.add(
+                        BankStatementRow(
+                            coop_id=patan.coop_id,
+                            txn_date=entry.business_date,
+                            bank_ref=bank_ref,
+                            direction="CREDIT",
+                            amount_paisa=entry.amount_paisa,
+                            matched_ledger_id=entry.ledger_id,
+                        )
+                    )
+                    existing_bank_refs.add(bank_ref)
+
+            unmatched_ref = "BNK_DEMO_UNMATCHED_DEBIT"
+            if unmatched_ref not in existing_bank_refs:
+                db.add(
+                    BankStatementRow(
+                        coop_id=patan.coop_id,
+                        txn_date=date(2026, 12, 25),
+                        bank_ref=unmatched_ref,
+                        direction="DEBIT",
+                        amount_paisa=185_000_000,
+                    )
+                )
+            existing_alerts = (
+                await db.execute(
+                    select(ComplianceAlert).where(
+                        ComplianceAlert.coop_id == patan.coop_id,
+                        ComplianceAlert.source_tier == "BANK_RECON",
+                    )
+                )
+            ).scalars().all()
+            if not any(
+                alert.explanation_jsonb.get("bank_ref") == unmatched_ref
+                for alert in existing_alerts
+            ):
+                db.add(
+                    ComplianceAlert(
+                        coop_id=patan.coop_id,
+                        source_tier="BANK_RECON",
+                        risk_score=Decimal("1.00000"),
+                        triage_band="CRITICAL",
+                        explanation_jsonb={
+                            "alert_code": "CRITICAL_OFF_LEDGER_CASH_LEAK",
+                            "bank_ref": unmatched_ref,
+                            "amount_paisa": 185_000_000,
+                            "txn_date": "2026-12-25",
+                            "demo_only": True,
+                        },
+                    )
+                )
+
+            aama_members = (
+                await db.execute(
+                    select(Member).where(Member.coop_id == aama.coop_id)
+                )
+            ).scalars().all()
+            if not aama_members:
+                db.add_all(
+                    [
+                        Member(
+                            coop_id=aama.coop_id,
+                            full_name=f"Aama Samuha Member {index:02d}",
+                            joined_at=datetime.now(timezone.utc)
+                            - timedelta(days=365 - index),
+                            household_id=f"AAMA-HH-{index:02d}",
+                            regular_savings_paisa=0,
+                        )
+                        for index in range(1, 26)
+                    ]
+                )
+
+            print(
+                "Seeded Patan SACCOS: 200 members, 450 normal + 16 attack loans."
+            )
+            print(
+                "Seeded Aama Samuha: 25 members; 50 demo bank transfers "
+                "have hash-chained ledger rows."
+            )
+            print(
+                f"Demo login password: {DEMO_PASSWORD} "
+                "(local demo only; override DEMO_PASSWORD before sharing)."
+            )
+            print(
+                "No signed external RFC 3161 timestamp is fabricated; "
+                "daily anchoring remains a separate integration."
+            )
+
+
+async def main() -> None:
+    try:
+        await seed()
+    finally:
+        await SEED_ENGINE.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

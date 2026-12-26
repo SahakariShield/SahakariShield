@@ -149,7 +149,7 @@ All benchmarks run on a deterministic seeded synthetic dataset (**200-member SAC
 | Layer | Technology |
 | :--- | :--- |
 | Database | PostgreSQL 15+ (append-only ledger tables, row locks) |
-| Backend | Python 3.10+, FastAPI |
+| Backend | Python 3.12, FastAPI |
 | ML / Graph | scikit-learn (IsolationForest), graph traversal |
 | Frontend | Next.js |
 | Integrity | SHA-256 hash chain, Merkle tree, RFC 3161 (FreeTSA) |
@@ -172,9 +172,17 @@ All benchmarks run on a deterministic seeded synthetic dataset (**200-member SAC
 * The ML layer **flags** and **never decides**. Hard limits come only from coded rules.
 * Benchmarks come from a seeded synthetic dataset, not from real cooperative data.
 
+### Current implementation status
+
+The current API branch includes organization-isolated PostgreSQL provisioning, role-based authentication, deterministic transaction checks, hash-chained ledger writes, member exposure and credit indicators, Niural proof verification, bank CSV reconciliation, ASC alert/graph services, signed human verdicts, and a read-only pre-deadline review snapshot.
+
+The following README architecture items are **not yet implemented or production-wired**: daily signed Merkle anchoring and external RFC 3161 timestamping, scheduled IsolationForest anomaly scoring, the AI Audit Assistant/read-only MCP server, and the Next.js portals. The `apps/web` directory is currently a placeholder. Do not treat the synthetic demo seed or draft regulatory exports as a production compliance certification.
+
 ### Roadmap (beyond Hack-A-Week)
 
-* Read-only MCP server so auditors can query SahakariShield from their own AI tools.
+* Daily Merkle anchoring with an independently verifiable RFC 3161 timestamp.
+* Scheduled, explainable anomaly scoring and a read-only MCP server for auditors.
+* Next.js manager, auditor, and depositor portals.
 * Validated regulator schema adapters and pilot with a real cooperative.
 
 ---
@@ -182,9 +190,10 @@ All benchmarks run on a deterministic seeded synthetic dataset (**200-member SAC
 ## 🚀 Getting Started
 
 ### Prerequisites
-* Node.js `v18+` and npm/pnpm
-* Python `3.10+`
-* PostgreSQL `15+`
+* Docker Desktop with the WSL 2 backend
+* Hardware virtualization enabled in BIOS/UEFI and Windows Virtual Machine Platform enabled
+* Python 3.12 (for running backend tests outside Docker)
+* Node.js 22+ (when the frontend application is added)
 
 ### 1. Clone the Repository
 ```bash
@@ -192,39 +201,39 @@ git clone https://github.com/SahakariShield/SahakariShield.git
 cd SahakariShield
 ```
 
-### 2. Environment Setup
-Copy the example environment files and set your database URL and, optionally, an LLM API key (used only by the AI Audit Assistant):
+### 2. Start PostgreSQL and the API
+From the repository root:
 ```bash
-cp backend/.env.example backend/.env
-cp frontend/.env.example frontend/.env
+docker compose up --build -d
+docker compose ps
 ```
 
-### 3. Seed the Synthetic Dataset and Run the Backend
+Check the API health endpoint at `http://localhost:8000/health`. The Compose stack currently provisions PostgreSQL and the FastAPI backend. The `apps/web` directory is reserved for the frontend and is not yet a runnable Next.js application.
+
+### 3. Seed the Local Demo Dataset
+After the database and API containers are healthy:
 ```bash
-cd backend
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -r requirements.txt
-
-# Seed the 200-member, 466-loan SACCOS dataset and the RFC 3161 Merkle anchor
-python scripts/seed.py
-
-# Start the API server
-uvicorn app.main:app --reload
+docker compose exec api python /app/scripts/seed_patan_saccos.py
 ```
 
-### 4. Run the Frontend
+The seed utility uses the local PostgreSQL admin connection to populate its two demo tenants while bypassing tenant RLS for fixture creation. Override `DEMO_PASSWORD` before sharing the demo. The seed creates synthetic ledger rows; it does not fabricate an external RFC 3161 timestamp token.
+
+### 4. Run Backend Tests
+With Python 3.12 installed:
 ```bash
-cd frontend
-npm install
-npm run dev
+cd apps/api
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[dev]"
+pytest -q
 ```
 
-### 5. Reproduce the Benchmarks
+### 5. Stop the Local Stack
 ```bash
-cd backend
-pytest tests/test_benchmarks.py -v
+docker compose down
 ```
+
+Use `docker compose down -v` only when you intentionally want to delete the local PostgreSQL volume and all seeded database data.
 
 ---
 

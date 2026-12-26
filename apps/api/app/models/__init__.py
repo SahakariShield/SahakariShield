@@ -47,6 +47,7 @@ class User(Base):
 
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     coop_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cooperatives.coop_id"), nullable=False)
+    member_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     role: Mapped[str] = mapped_column(String(30), nullable=False)
     email: Mapped[str] = mapped_column(String(320), nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
@@ -193,6 +194,24 @@ class ComplianceAlert(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class PayrollVerification(Base):
+    __tablename__ = "payroll_verifications"
+    __table_args__ = (
+        UniqueConstraint("coop_id", "niural_proof_id", name="uq_payroll_coop_proof"),
+        ForeignKeyConstraint(["member_id", "coop_id"], ["members.member_id", "members.coop_id"]),
+    )
+
+    verification_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    coop_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cooperatives.coop_id"), nullable=False)
+    member_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    niural_proof_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    proof_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    gross_income_paisa: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 __all__ = [
     "Base",
     "Cooperative",
@@ -205,4 +224,5 @@ __all__ = [
     "PolicyRule",
     "BankStatementRow",
     "ComplianceAlert",
+    "PayrollVerification",
 ]

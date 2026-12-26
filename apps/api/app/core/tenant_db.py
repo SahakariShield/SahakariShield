@@ -1,4 +1,5 @@
 """Control-plane registry and isolated PostgreSQL database provisioning."""
+import asyncio
 import json
 import os
 import re
@@ -8,6 +9,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -90,7 +92,7 @@ async def resolve_organization(identifier: str):
 async def organization_session(identifier: str):
     org = await resolve_organization(identifier)
     if org is None:
-        raise LookupError("Organization not found or inactive")
+        raise HTTPException(404, "Organization not found or inactive")
     factory = async_sessionmaker(_tenant_engine(org["database_name"]), class_=AsyncSession, expire_on_commit=False, autoflush=False)
     async with factory() as session:
         await session.execute(
@@ -130,10 +132,10 @@ async def provision_organization(slug: str, display_name: str, tenant_type: str,
         await admin.dispose()
 
     try:
-        api_root = Path(__file__).resolve().parents[1]
+        api_root = Path(__file__).resolve().parents[2]
         cfg = Config(str(api_root / "alembic.ini"))
         cfg.set_main_option("sqlalchemy.url", str(make_url(ADMIN_DATABASE_URL).set(database=db_name)).replace("%", "%%"))
-        command.upgrade(cfg, "head")
+        await asyncio.to_thread(command.upgrade, cfg, "head")
 
         tenant_engine = create_async_engine(tenant_url(db_name))
         try:
