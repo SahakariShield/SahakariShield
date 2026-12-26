@@ -37,25 +37,12 @@ interface DemoPersona {
   name_en: string;
   phone: string;
   email: string;
-  password: string;
   coop_slug: string;
   redirect: string;
   note_ne: string;
   note_en: string;
   icon: typeof User;
 }
-
-interface LocalRegisteredUser {
-  member_id: string;
-  name_en: string;
-  name_ne: string;
-  phone: string;
-  password: string;
-  role: UserRole;
-  coop_slug: string;
-}
-
-const REGISTERED_USERS_KEY = "sahakarishield_registered_users_v1";
 
 const DEMO_PERSONAS: DemoPersona[] = [
   {
@@ -66,7 +53,6 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Sita Tamang",
     phone: "9841203040",
     email: "sita.tamang@example.com.np",
-    password: "123456",
     coop_slug: "patan-saccos",
     redirect: "/member",
     note_ne: "बचत विवरण र रसिद जाँच",
@@ -81,7 +67,6 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Ramesh Shrestha",
     phone: "9851098765",
     email: "manager@patansaccos.org.np",
-    password: "123456",
     coop_slug: "patan-saccos",
     redirect: "/manager",
     note_ne: "EMMA कानुन गेट र बैंक मिलान",
@@ -96,7 +81,6 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Bina Maharjan",
     phone: "9841556677",
     email: "teller@patansaccos.org.np",
-    password: "123456",
     coop_slug: "patan-saccos",
     redirect: "/teller",
     note_ne: "नगद काउन्टर र बचत",
@@ -111,7 +95,6 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Hari Prasad Adhikari",
     phone: "9851122334",
     email: "auditor@patansaccos.org.np",
-    password: "123456",
     coop_slug: "patan-saccos",
     redirect: "/auditor",
     note_ne: "लेखा जाँच र ट्याम्पर डेमो",
@@ -126,7 +109,6 @@ const DEMO_PERSONAS: DemoPersona[] = [
     name_en: "Maya Gurung",
     phone: "9841889900",
     email: "admin@patanaama12.org.np",
-    password: "123456",
     coop_slug: "patan-aama-12",
     redirect: "/aama",
     note_ne: "पाटन वडा-१२ आमा समूह",
@@ -134,16 +116,6 @@ const DEMO_PERSONAS: DemoPersona[] = [
     icon: Users,
   },
 ];
-
-function getLocalRegisteredUsers(): LocalRegisteredUser[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(REGISTERED_USERS_KEY);
-    return raw ? (JSON.parse(raw) as LocalRegisteredUser[]) : [];
-  } catch {
-    return [];
-  }
-}
 
 export default function VerifiedCoopLoginPage() {
   const params = useParams();
@@ -164,9 +136,7 @@ export default function VerifiedCoopLoginPage() {
   const [fullName, setFullName] = useState("");
   const [signupPhone, setSignupPhone] = useState("");
   const [signupPassword, setSignupPassword] = useState("");
-  const [signupRole, setSignupRole] = useState<"DEPOSITOR" | "AAMA_ADMIN">(
-    slug === "patan-aama-12" ? "AAMA_ADMIN" : "DEPOSITOR"
-  );
+  const signupRole: UserRole = "DEPOSITOR";
 
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -320,79 +290,8 @@ export default function VerifiedCoopLoginPage() {
       return;
     }
 
-    // Offline Fixed-Credential & Registered-User Verification
     if (res.status === 0) {
-      if (persona) {
-        setAuth({
-          token: `demo-jwt-${persona.role.toLowerCase()}`,
-          role: persona.role,
-          coop_id: targetCoop.coop_id,
-          coop_slug: targetCoop.slug,
-          coop_name: targetCoop.name_en,
-          coop_name_ne: targetCoop.name_ne,
-          user_name: persona.name_en,
-          user_name_ne: persona.name_ne,
-          phone: persona.phone,
-          email: persona.email,
-        });
-        router.push(persona.redirect);
-        return;
-      }
-
-      // Check fixed demo accounts
-      const matchedDemo = DEMO_PERSONAS.find(
-        (p) =>
-          (p.phone === cleanId || p.email.toLowerCase() === cleanId.toLowerCase()) &&
-          p.password === pwd
-      );
-
-      if (matchedDemo) {
-        const demoCoop = getVerifiedCoop(matchedDemo.coop_slug) || coop;
-        setAuth({
-          token: `demo-jwt-${matchedDemo.role.toLowerCase()}`,
-          role: matchedDemo.role,
-          coop_id: demoCoop.coop_id,
-          coop_slug: demoCoop.slug,
-          coop_name: demoCoop.name_en,
-          coop_name_ne: demoCoop.name_ne,
-          user_name: matchedDemo.name_en,
-          user_name_ne: matchedDemo.name_ne,
-          phone: matchedDemo.phone,
-          email: matchedDemo.email,
-        });
-        router.push(matchedDemo.redirect);
-        return;
-      }
-
-      // Check locally signed-up users
-      const registered = getLocalRegisteredUsers().find(
-        (u) => u.phone === cleanId && u.password === pwd
-      );
-
-      if (registered) {
-        const regCoop = getVerifiedCoop(registered.coop_slug) || coop;
-        setAuth({
-          token: `local-jwt-${registered.member_id}`,
-          role: registered.role,
-          coop_id: regCoop.coop_id,
-          coop_slug: regCoop.slug,
-          coop_name: regCoop.name_en,
-          coop_name_ne: regCoop.name_ne,
-          user_name: registered.name_en,
-          user_name_ne: registered.name_ne,
-          phone: registered.phone,
-          email: "",
-        });
-        router.push(getDestinationForRole(registered.role));
-        return;
-      }
-
-      setError(
-        t(
-          "फोन नं. वा पासवर्ड मिलेन। डेमो पासवर्ड '123456' प्रयोग गर्नुहोस् वा नयाँ खाता खोल्नुहोस्।",
-          "Invalid phone number or password. Use demo password '123456' or create a new account in Sign Up."
-        )
-      );
+      setError("The SahakariShield API is unreachable. Offline/demo authentication is disabled; no local token was created.");
       setLoading(null);
       return;
     }
@@ -429,25 +328,11 @@ export default function VerifiedCoopLoginPage() {
       return;
     }
 
-    if (signupPassword.length < 6) {
+    if (signupPassword.length < 10) {
       setError(
         t(
-          "पासवर्ड कम्तीमा ६ अक्षरको हुनुपर्छ।",
-          "Password must be at least 6 characters."
-        )
-      );
-      return;
-    }
-
-    const existingDemo = DEMO_PERSONAS.some((p) => p.phone === cleanPhone);
-    const existingLocal = getLocalRegisteredUsers().some(
-      (u) => u.phone === cleanPhone
-    );
-    if (existingDemo || existingLocal) {
-      setError(
-        t(
-          "यो फोन नम्बर पहिले नै दर्ता भइसकेको छ। कृपया लग-इन गर्नुहोस्।",
-          "This phone number is already registered. Please switch to Sign In."
+          "पासवर्ड कम्तीमा १० अक्षरको हुनुपर्छ।",
+          "Password must be at least 10 characters."
         )
       );
       return;
@@ -455,9 +340,7 @@ export default function VerifiedCoopLoginPage() {
 
     setLoading("SIGNUP");
 
-    const targetSlug =
-      signupRole === "AAMA_ADMIN" ? "patan-aama-12" : coop.slug;
-    const targetCoop = getVerifiedCoop(targetSlug) || coop;
+    const targetCoop = coop;
 
     const organization = await apiFetch<{ coop_id: string }>(
       `/platform/organizations/public/${encodeURIComponent(targetCoop.slug)}`
@@ -467,7 +350,7 @@ export default function VerifiedCoopLoginPage() {
       return;
     }
 
-    const registration = await apiFetch<{ access_token: string; role: UserRole; coop_id: string; user_name?: string }>("/auth/register", {
+    const registration = await apiFetch<{ access_token: string; role: UserRole; coop_id: string; user_name?: string; member_id: string }>("/auth/register", {
       method: "POST",
       body: JSON.stringify({
         full_name: fullName.trim(),
@@ -483,36 +366,25 @@ export default function VerifiedCoopLoginPage() {
       return;
     }
 
-    const newUser: LocalRegisteredUser = {
-      member_id: `M${Math.floor(1000 + Math.random() * 8999)}`,
-      name_en: fullName.trim(),
-      name_ne: fullName.trim(),
-      phone: cleanPhone,
-      password: signupPassword,
-      role: signupRole,
-      coop_slug: targetCoop.slug,
-    };
-
-    const current = getLocalRegisteredUsers();
-    localStorage.setItem(
-      REGISTERED_USERS_KEY,
-      JSON.stringify([newUser, ...current])
-    );
+    if (!registration.data?.access_token || !registration.data.member_id || !registration.data.coop_id) {
+      setError("Registration returned an incomplete authentication response. Please sign in after contacting your cooperative administrator.");
+      setLoading(null);
+      return;
+    }
 
     setAuth({
-      token: registration.data?.access_token || `local-jwt-${newUser.member_id}`,
-      role: registration.data?.role || newUser.role,
-      coop_id: registration.data?.coop_id || organization.data.coop_id,
+      token: registration.data.access_token,
+      role: registration.data.role,
+      coop_id: registration.data.coop_id,
       coop_slug: targetCoop.slug,
       coop_name: targetCoop.name_en,
       coop_name_ne: targetCoop.name_ne,
-      user_name: newUser.name_en,
-      user_name_ne: newUser.name_ne,
-      phone: newUser.phone,
+      user_name: registration.data.user_name || fullName.trim(),
+      user_name_ne: fullName.trim(),
+      phone: cleanPhone,
       email: "",
     });
-
-    router.push(getDestinationForRole(newUser.role));
+    router.push(getDestinationForRole(registration.data.role));
   };
 
   return (
@@ -650,14 +522,14 @@ export default function VerifiedCoopLoginPage() {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="123456"
+                    placeholder="Your account password"
                     className="w-full rounded-xl border-2 border-neutral-500 bg-white py-3.5 pr-4 pl-12 text-base font-medium text-[#111111]"
                   />
                 </div>
                 <p className="mt-1.5 text-xs font-semibold text-neutral-700">
                   {t(
-                    "डेमो खाता पासवर्ड: 123456 (वा तल छिटो डेमो कार्ड थिच्नुहोस्)",
-                    "Fixed demo password: 123456 (or use the 1-click Quick Demo Switcher below)"
+                    "डेमो कार्डले फोन नम्बर मात्र भर्छ; लग-इनका लागि वास्तविक पासवर्ड चाहिन्छ।",
+                    "Demo account shortcuts fill the registered phone number; authentication still requires your real account password."
                   )}
                 </p>
               </div>
@@ -733,20 +605,7 @@ export default function VerifiedCoopLoginPage() {
                 <label className="mb-1 block text-sm font-bold text-[#111111]">
                   {t("खाताको प्रकार *", "Account Type *")}
                 </label>
-                <select
-                  value={signupRole}
-                  onChange={(e) =>
-                    setSignupRole(e.target.value as "DEPOSITOR" | "AAMA_ADMIN")
-                  }
-                  className="w-full rounded-xl border-2 border-neutral-500 bg-white px-4 py-3 text-sm font-bold text-[#111111]"
-                >
-                  <option value="DEPOSITOR">
-                    {t("सहकारी बचतकर्ता (Depositor)", "Cooperative Depositor")}
-                  </option>
-                  <option value="AAMA_ADMIN">
-                    {t("आमा समूह सदस्य (Aama Samuha)", "Aama Samuha Member")}
-                  </option>
-                </select>
+                <div className="w-full rounded-xl border-2 border-neutral-300 bg-neutral-100 px-4 py-3 text-sm font-bold text-neutral-700">Cooperative Depositor</div>
               </div>
 
               <div>
@@ -800,7 +659,7 @@ export default function VerifiedCoopLoginPage() {
               </h2>
             </div>
             <span className="text-xs font-semibold text-neutral-700">
-              {t("सबै डेमो पासवर्ड: 123456", "All fixed demo passwords: 123456")}
+              {t("डेमो सर्टकटले पासवर्ड छल्दैन।", "Demo shortcuts do not bypass account authentication.")}
             </span>
           </div>
 
@@ -813,9 +672,11 @@ export default function VerifiedCoopLoginPage() {
                   key={persona.role}
                   type="button"
                   disabled={loading !== null}
-                  onClick={() =>
-                    performLogin(persona.phone, persona.password, persona)
-                  }
+                  onClick={() => {
+                    setPhoneOrId(persona.phone);
+                    setPassword("");
+                    setError("Enter the account password issued by your cooperative to continue.");
+                  }}
                   className="group flex flex-col justify-between rounded-2xl border-2 border-neutral-300 bg-[#FAFAF8] p-3.5 text-left transition hover:border-[#111111] hover:bg-white disabled:opacity-50"
                 >
                   <div>
