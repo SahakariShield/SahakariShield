@@ -73,9 +73,12 @@ async def append_entry(
 
     payload = dict(transaction.get("payload") or {})
     try:
-        maker_id = UUID(str(payload["maker_user_id"]))
+        # Ordinary transactions receive this identity only from the persisted draft.
+        # ASC verdicts retain their separately signed signer identity.
+        maker_source = payload.get("maker_user_id") if entry_type == "ASC_VERDICT" else transaction.get("_maker_user_id")
+        maker_id = UUID(str(maker_source))
     except (KeyError, TypeError, ValueError):
-        raise HTTPException(422, "payload.maker_user_id is required")
+        raise HTTPException(422, "A server-authenticated maker identity is required")
     checker_id = user["user_id"]
     if maker_id == checker_id and transaction["entry_type"] != "ASC_VERDICT":
         raise HTTPException(422, "Maker and checker must differ")

@@ -108,8 +108,9 @@ The API exposes a read-only pre-deadline review snapshot and ASC alert, graph, a
 
 ## 🖥️ Three Role-Based Portals
 
-1. **Manager / Operations Portal (Maker)**
-   * Records member deposits, capital fund allocations and loan disbursements through **Lane A**.
+1. **Manager / Operations Portal (Maker + Checker)**
+   * Creates transaction drafts for member deposits, capital fund allocations and loan disbursements through **Lane A**.
+   * A different authenticated manager must approve or reject each draft before a ledger entry is posted; the API derives maker and checker identities from their authenticated sessions.
    * Uploads periodic bank statements for automated off-ledger cash reconciliation.
 2. **Auditor / Committee Console (Oversight + AI Assistant)**
    * Inspects **Lane B** alerts (collusion ring graphs, anomaly explanations, bank mismatches) and verifies **RFC 3161 Merkle integrity**.

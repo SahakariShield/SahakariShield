@@ -22,7 +22,19 @@ The API provides:
 
 The backend does not custody or transfer funds. It records and checks cooperative data supplied by authorized systems and users.
 
-## 2. Technology
+## 2. Maker?checker transaction workflow
+
+Ordinary ledger writes use a persisted two-step approval workflow:
+
+1. `POST /api/v1/transactions/drafts` validates and stores a `PENDING` draft. The maker ID is taken from the authenticated JWT-backed user record; the request body cannot choose it.
+2. `GET /api/v1/transactions/drafts` lists pending drafts created by other users in the same cooperative (manager and AAMA admin roles only).
+3. `POST /api/v1/transactions/drafts/{draft_id}/approve` locks the draft, verifies the checker differs from the maker, revalidates policy, appends the ledger entry, and marks the draft `COMMITTED` in one database transaction.
+4. `POST /api/v1/transactions/drafts/{draft_id}/reject` records a rejection by a different manager.
+
+Direct ordinary writes through `POST /api/v1/transactions/commit` are disabled. ASC verdicts continue through their separate signed verdict endpoint. A pending draft is not a receipt and does not affect balances until approved.
+
+
+## 3. Technology
 
 | Concern | Implementation |
 | --- | --- |
@@ -38,7 +50,7 @@ The backend does not custody or transfer funds. It records and checks cooperativ
 | Analytics | NetworkX and scikit-learn dependencies |
 | PDF output | WeasyPrint |
 
-## 3. Repository layout
+## 4. Repository layout
 
 ```text
 apps/api/
@@ -59,7 +71,7 @@ apps/api/
 â””â”€â”€ pyproject.toml
 ```
 
-## 4. Database architecture
+## 5. Database architecture
 
 ### Control plane
 
@@ -104,7 +116,7 @@ A shared-database fallback is available only when `APP_ENV=development` and the 
 
 See [DATABASE_PER_ORGANIZATION.md](../../docs/DATABASE_PER_ORGANIZATION.md) for the control-plane and tenant lifecycle details.
 
-## 5. Local setup
+## 6. Local setup
 
 ### Prerequisites
 

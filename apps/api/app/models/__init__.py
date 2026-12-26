@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     String,
@@ -120,6 +121,27 @@ class LedgerEntry(Base):
     tenure_months: Mapped[int | None] = mapped_column(Integer)
     collateral_type: Mapped[str] = mapped_column(String(32), nullable=False, server_default=text("'NONE'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class TransactionDraft(Base):
+    __tablename__ = "transaction_drafts"
+    __table_args__ = (
+        ForeignKeyConstraint(["maker_user_id", "coop_id"], ["users.user_id", "users.coop_id"]),
+        ForeignKeyConstraint(["checker_user_id", "coop_id"], ["users.user_id", "users.coop_id"]),
+        Index("uq_transaction_draft_pending_reference", "coop_id", "reference_no", unique=True,
+              postgresql_where=text("status = 'PENDING'")),
+    )
+
+    draft_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    coop_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cooperatives.coop_id"), nullable=False)
+    maker_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    checker_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    reference_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    transaction_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'PENDING'"))
+    ledger_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ledger_entries.ledger_id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MerkleAnchor(Base):
@@ -240,16 +262,17 @@ class PayrollVerification(Base):
 
 
 __all__ = [
+    "BankStatementRow",
     "Base",
+    "ComplianceAlert",
     "Cooperative",
-    "User",
-    "Member",
     "LedgerEntry",
-    "MerkleAnchor",
     "Loan",
     "LoanRepayment",
-    "PolicyRule",
-    "BankStatementRow",
-    "ComplianceAlert",
+    "Member",
+    "MerkleAnchor",
     "PayrollVerification",
+    "PolicyRule",
+    "TransactionDraft",
+    "User",
 ]
