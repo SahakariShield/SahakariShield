@@ -1,13 +1,14 @@
-"""SahakariShield Audit & Anchoring API Routes (Module C / T11; extended in Module D / T12)."""
+"""SahakariShield Audit & Anchoring API Routes (Modules C & D / T11 & T12)."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import date, datetime
+from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,7 @@ from app.ledger.anchor import (
     close_business_day,
 )
 from app.ledger.service import CooperativeNotFoundError
+from app.ledger.verify import verify_cooperative_ledger
 
 router = APIRouter(prefix="/api/v1/audit", tags=["audit"])
 
@@ -142,3 +144,65 @@ async def day_end_close_endpoint(
         closed_by_user_id=result.closed_by_user_id,
         anchored_at=result.anchored_at,
     )
+
+
+# ---------------------------------------------------------------------------
+# Route: GET /api/v1/audit/verify
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/verify",
+    summary="Verify full SHA-256 hash chain and all daily Merkle / Ed25519 / RFC 3161 anchors",
+)
+async def verify_ledger_endpoint(
+    coop_id: UUID | None = Query(default=None),
+    session: AsyncSession = Depends(get_db_session),
+    actor: AuditActor = Depends(get_audit_actor),
+) -> dict[str, Any]:
+    """Run full hash-chain + daily Merkle/Ed25519/RFC 3161 TSA verification."""
+    target_coop_id = coop_id or actor.coop_id
+    report = await verify_cooperative_ledger(session, target_coop_id)
+    return {
+        "coop_id": str(report.coop_id),
+        "ok": report.ok,
+        "entries_checked": report.entries_checked,
+        "anchors_checked": report.anchors_checked,
+        "chain_ok": report.chain_ok,
+        "anchors_ok": report.anchors_ok,
+        "elapsed_ms": report.elapsed_ms,
+        "first_broken_seq": report.first_broken_seq,
+        "first_broken_batch_date": (
+            report.first_broken_batch_date.isoformat()
+            if report.first_broken_batch_date is not None
+            else None
+        ),
+        "failures": [
+            {
+                "kind": f.kind,
+                "message": f.message,
+                "seq_no": f.seq_no,
+                "batch_date": f.batch_date.isoformat() if f.batch_date else None,
+                "from_seq": f.from_seq,
+                "to_seq": f.to_seq,
+                "expected": f.expected,
+                "actual": f.actual,
+            }
+            for f in report.failures
+        ],
+        "anchor_results": [
+            {
+                "anchor_id": str(a.anchor_id),
+                "batch_date": a.batch_date.isoformat(),
+                "from_seq": a.from_seq,
+                "to_seq": a.to_seq,
+                "entry_count": a.entry_count,
+                "anchor_provider": a.anchor_provider,
+                "ok": a.ok,
+                "ed25519_valid": a.ed25519_valid,
+                "tsa_valid": a.tsa_valid,
+            }
+            for a in report.anchor_results
+        ],
+        "warnings": list(report.warnings),
+    }

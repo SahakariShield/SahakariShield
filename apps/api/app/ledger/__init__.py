@@ -1,4 +1,4 @@
-"""SahakariShield Subsystem 1 — Cryptographic Ledger & Integrity Engine (Modules A, B & C)."""
+"""SahakariShield Subsystem 1 — Cryptographic Ledger & Integrity Engine (Modules A, B, C & D)."""
 
 from .anchor import (
     DEFAULT_FREETSA_URL,
@@ -68,6 +68,14 @@ from .service import (
     append_entry,
     signed_effect,
 )
+from .verify import (
+    AnchorVerificationResult,
+    LedgerVerificationReport,
+    VerificationFailure,
+    verify_anchor_in_memory,
+    verify_cooperative_ledger,
+    verify_ledger_records_in_memory,
+)
 
 __all__ = [
     # Frozen Module A
@@ -131,4 +139,11 @@ __all__ = [
     "build_anchor_message",
     "request_tsa_timestamp",
     "close_business_day",
+    # Module D
+    "AnchorVerificationResult",
+    "LedgerVerificationReport",
+    "VerificationFailure",
+    "verify_anchor_in_memory",
+    "verify_cooperative_ledger",
+    "verify_ledger_records_in_memory",
 ]
