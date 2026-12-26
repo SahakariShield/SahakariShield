@@ -12,7 +12,7 @@ from app.asc.service import (
 )
 from app.core.auth import require_roles
 from app.core.db import get_db
-from app.intelligence.worker import get_coop_collusion_graph
+from app.intelligence.worker import get_coop_collusion_graph, run_tier2_scan
 
 router = APIRouter(prefix="/asc", tags=["ASC auditor"])
 ASC_ROLES = ["ASC_AUDITOR", "AAMA_ADMIN"]
@@ -24,6 +24,15 @@ async def alerts(
     db: AsyncSession = Depends(get_db),
 ):
     return await get_alert_queue(user, db)
+
+
+@router.post("/scan")
+async def scan_existing_demo_data(
+    user: dict = Depends(require_roles(ASC_ROLES)),
+):
+    """Run an idempotent AI review over existing tenant loans; never changes ledger data."""
+    result = await run_tier2_scan(str(user["coop_id"]))
+    return result or {"scanned_loans": 0, "created_count": 0, "created_alerts": [], "auto_freeze": False}
 
 
 @router.get("/collusion-graph")

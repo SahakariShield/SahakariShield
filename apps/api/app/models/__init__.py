@@ -233,7 +233,7 @@ class ComplianceAlert(Base):
     alert_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     coop_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cooperatives.coop_id"), nullable=False)
     source_tier: Mapped[str] = mapped_column(String(40), nullable=False)
-    risk_score: Mapped[Decimal] = mapped_column(Numeric(6, 5), nullable=False, server_default=text("0"))
+    risk_score: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, server_default=text("0"))
     triage_band: Mapped[str] = mapped_column(String(20), nullable=False)
     linked_ledger_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(UUID(as_uuid=True)), nullable=False, server_default=text("ARRAY[]::uuid[]"))
     explanation_jsonb: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))

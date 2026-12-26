@@ -29,19 +29,42 @@ async def get_alert_queue(user: dict[str, Any], db: AsyncSession) -> list[dict[s
             .limit(200)
         )
     ).scalars().all()
-    return [
-        {
+    results: list[dict[str, Any]] = []
+    for alert in alerts:
+        explanation = alert.explanation_jsonb or {}
+        ml = explanation.get("ml_explanation") or {}
+        drivers = ml.get("drivers") or []
+        cluster = explanation.get("collusion_cluster") or {}
+        reasons = [str(driver.get("summary", driver.get("feature", "Behavioural deviation"))) for driver in drivers]
+        if cluster:
+            reasons.append("Linked-member / collateral / guarantor collusion pattern requires review.")
+        if not reasons:
+            reasons.append(str(explanation.get("triage_reason", "AI risk indicator requires human review.")))
+        status_action = {
+            "CLEARED": "CLEARED_WITH_EVIDENCE",
+            "ESCALATED": "ESCALATE_BOARD_FREEZE_AND_EGM",
+            "FRAUD_CONFIRMED": "CONFIRM_FRAUD_GENERATE_GOAML_STR",
+        }.get(alert.status)
+        results.append({
             "alert_id": str(alert.alert_id),
             "source_tier": alert.source_tier,
-            "risk_score": float(alert.risk_score),
+            "risk_score": int(float(alert.risk_score)),
             "triage_band": alert.triage_band,
             "status": alert.status,
             "linked_ledger_ids": [str(value) for value in alert.linked_ledger_ids],
-            "explanation": alert.explanation_jsonb,
+            "explanation": explanation,
             "created_at": alert.created_at.isoformat(),
-        }
-        for alert in alerts
-    ]
+            "member_id": ml.get("borrower_id"),
+            "member_name": explanation.get("member_name", "Member record"),
+            "amount_paisa": int(explanation.get("amount_paisa", 0)),
+            "alert_code": explanation.get("alert_code", "AI_RISK_INDICATOR"),
+            "drivers": reasons,
+            "model_version": explanation.get("model_version", "unknown"),
+            "scanned_at": explanation.get("scanned_at"),
+            "verdict_action": status_action,
+            "verdict_ledger_id": str(alert.verdict_ledger_id) if alert.verdict_ledger_id else None,
+        })
+    return results
 
 
 async def build_collusion_graph(user: dict[str, Any], db: AsyncSession) -> dict[str, Any]:

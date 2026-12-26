@@ -30,11 +30,12 @@ import CollusionGraph, {
 } from "@/components/CollusionGraph";
 
 type AuditorTab = "alerts" | "graph" | "tamper";
-type VerdictAction = "FREEZE_ACCOUNT" | "ESCALATE_NCRA" | "APPROVE_CLEAN";
+type VerdictAction = "CLEARED_WITH_EVIDENCE" | "ESCALATE_BOARD_FREEZE_AND_EGM" | "CONFIRM_FRAUD_GENERATE_GOAML_STR";
 
 interface AscAlert {
   id: string;
   tier: "IMMEDIATE" | "WEEKLY";
+  status?: string;
   title_en: string;
   title_ne: string;
   member_id: string;
@@ -53,6 +54,26 @@ interface AscAlert {
   };
 }
 
+interface BackendAscAlert {
+  alert_id: string;
+  triage_band: string;
+  status: string;
+  alert_code: string;
+  drivers: string[];
+  explanation?: {
+    triage_reason?: string;
+    ml_explanation?: { drivers?: Array<{ z_score: number; summary?: string }> };
+  };
+  member_id?: string | null;
+  member_name?: string;
+  amount_paisa?: number;
+  created_at?: string;
+  verdict_action?: VerdictAction;
+  verdict_ledger_id?: string | null;
+  linked_ledger_ids?: string[];
+  model_version?: string;
+}
+
 interface LedgerChainBlock {
   seq_no: number;
   batch_date: string;
@@ -66,70 +87,7 @@ interface LedgerChainBlock {
   status: "VERIFIED" | "TAMPERED" | "CHAIN_BROKEN";
 }
 
-const INITIAL_ALERTS: AscAlert[] = [
-  {
-    id: "ASC-2026-901",
-    tier: "IMMEDIATE",
-    title_en: "Insider Collusion Ring & Prohibited Board Guarantee",
-    title_ne: "सञ्चालक मिलेमतो सञ्जाल र गैरकानुनी कर्जा जमानत",
-    member_id: "M0002",
-    member_name: "Narayan Shrestha → M0088 / M0091",
-    amount_paisa: 117000000, // NPR 11,70,000.00
-    z_score: 4.9,
-    law_citation: "Cooperatives Act, 2017 — Sec. 46 & Sec. 122(e)",
-    factors_en: [
-      "Velocity Z-score +4.9σ: 2 linked loans approved within 48 hours",
-      "Board Director M0002 linked to both borrowers via shared bank account",
-      "Duplicate land parcel collateral detected across M0088 and M0091",
-    ],
-    factors_ne: [
-      "गतिविधि Z-score +4.9σ: ४८ घण्टाभित्र २ सम्बन्धित कर्जा स्वीकृत",
-      "सञ्चालक M0002 र दुवै ऋणीको बैंक खाता विवरण मेल खाएको",
-      "M0088 र M0091 मा एउटै जग्गाको धितो दोहोर्याएर राखिएको",
-    ],
-    created_at: "Today, 10:05 NST",
-  },
-  {
-    id: "ASC-2026-902",
-    tier: "IMMEDIATE",
-    title_en: "Off-Ledger Bank Statement Cash Leak (Nabil Bank Recon)",
-    title_ne: "अभिलेख बाहिरको बैंक नगद चुहावट (नबिल बैंक मिलान)",
-    member_id: "NABIL-9930",
-    member_name: "Unlinked External A/C #4419",
-    amount_paisa: 77000000, // NPR 7,70,000.00
-    z_score: 4.6,
-    law_citation: "NRB AML/CFT Directive & Sec. 73 Reconciliation Rule",
-    factors_en: [
-      "2 Nabil Bank debits (NPR 4.5L & NPR 3.2L) missing from internal ledger",
-      "Outflow Z-score +4.6σ outside normal counter withdrawal hours",
-    ],
-    factors_ne: [
-      "नबिल बैंकबाट झिकिएको रु. ४.५ लाख र रु. ३.२ लाख सहकारी लेजरमा नदेखिएको",
-      "सामान्य कार्यालय समय बाहिरको भुक्तानी (Z-score +4.6σ)",
-    ],
-    created_at: "Today, 09:30 NST",
-  },
-  {
-    id: "ASC-2026-887",
-    tier: "WEEKLY",
-    title_en: "Structured Cash Deposits Near NPR 5,00,000 Threshold",
-    title_ne: "रु. ५,००,००० नगद सीमा नजिक विभाजित नगद जम्मा",
-    member_id: "M0042",
-    member_name: "Hari Bahadur Thapa",
-    amount_paisa: 49500000, // NPR 4,95,000.00
-    z_score: 2.9,
-    law_citation: "NRB AML/CFT Smurfing / Structuring Watch",
-    factors_en: [
-      "3 consecutive cash deposits of NPR 4.90L–4.95L just below NPR 5L cap",
-      "Weekly behavioral Z-score +2.9σ — requires source-of-funds KYC note",
-    ],
-    factors_ne: [
-      "रु. ५ लाखको सीमाभन्दा ठीक तल लगातार ३ पटक नगद जम्मा (रु. ४.९०–४.९५ लाख)",
-      "साप्ताहिक व्यवहार Z-score +2.9σ — आयस्रोत KYC स्पष्टीकरण आवश्यक",
-    ],
-    created_at: "2 days ago",
-  },
-];
+const INITIAL_ALERTS: AscAlert[] = [];
 
 async function buildHashChain(tamperSeqNo?: number): Promise<LedgerChainBlock[]> {
   const baseRows = [
@@ -226,7 +184,7 @@ export default function AuditorWorkbenchPage() {
 
   // Alerts & Verdict State
   const [alerts, setAlerts] = useState<AscAlert[]>(INITIAL_ALERTS);
-  const [selectedAlertId, setSelectedAlertId] = useState<string>("ASC-2026-901");
+  const [selectedAlertId, setSelectedAlertId] = useState<string>("");
   const [verdictNote, setVerdictNote] = useState("");
   const [sealingVerdict, setSealingVerdict] = useState(false);
 
@@ -246,12 +204,45 @@ export default function AuditorWorkbenchPage() {
     // Build initial verified cryptographic hash chain locally
     buildHashChain().then(setChainBlocks);
 
-    // Try live backend APIs silently (keeps demo state when offline)
-    apiFetch<AscAlert[]>("/asc/alerts").then((res) => {
-      if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
-        setAlerts(res.data);
+    // Scan existing cooperative demo/production loan records, then load persisted AI flags.
+    const refreshAiFlags = async () => {
+      await apiFetch("/asc/scan", { method: "POST" });
+      const res = await apiFetch<BackendAscAlert[]>("/asc/alerts");
+      if (res.ok && Array.isArray(res.data)) {
+        const mapped: AscAlert[] = res.data.map((item: BackendAscAlert) => {
+          const factors = Array.isArray(item.drivers) && item.drivers.length
+            ? item.drivers.map(String)
+            : [item.explanation?.triage_reason || "AI behavioural screening requires human review."];
+          const drivers = item.explanation?.ml_explanation?.drivers || [];
+          const maxZ = drivers.reduce((max, driver) => Math.max(max, Math.abs(Number(driver.z_score) || 0)), 0);
+          const verdictAction = item.verdict_action as VerdictAction | undefined;
+          return {
+            id: String(item.alert_id),
+            tier: item.triage_band === "IMMEDIATE_ASC" ? "IMMEDIATE" : "WEEKLY",
+            status: String(item.status || "OPEN"),
+            title_en: `${item.alert_code || "AI_RISK_INDICATOR"}: AI review flag`,
+            title_ne: `${item.alert_code || "AI_RISK_INDICATOR"}: AI review flag`,
+            member_id: String(item.member_id || "Portfolio"),
+            member_name: String(item.member_name || "Member record"),
+            amount_paisa: Number(item.amount_paisa || 0),
+            z_score: maxZ,
+            law_citation: "AI screening indicator - not a statutory finding or fraud verdict",
+            factors_en: factors,
+            factors_ne: factors,
+            created_at: item.created_at ? new Date(item.created_at).toLocaleString() : "Recently scanned",
+            verdict: verdictAction ? {
+              action: verdictAction,
+              note: `Human review recorded: ${item.status}`,
+              sealed_hash: item.verdict_ledger_id ? `Signed verdict ledger entry: ${item.verdict_ledger_id}` : "Signed ledger verdict recorded",
+              sealed_at: item.created_at ? new Date(item.created_at).toLocaleString() : "Recorded",
+            } : undefined,
+          };
+        });
+        setAlerts(mapped);
+        setSelectedAlertId((current) => mapped.some((item) => item.id === current) ? current : (mapped[0]?.id || ""));
       }
-    });
+    };
+    void refreshAiFlags();
 
     apiFetch<CollusionGraphPayload>("/asc/collusion-graph").then((res) => {
       if (res.ok && res.data) {
@@ -285,34 +276,29 @@ export default function AuditorWorkbenchPage() {
 
     const noteText =
       verdictNote.trim() ||
-      (action === "FREEZE_ACCOUNT"
-        ? "Account frozen pending ASC forensic hearing."
-        : action === "ESCALATE_NCRA"
-        ? "Escalated to NCRA & Department of Cooperatives with hash proof."
-        : "Reviewed supporting KYC documents; cleared by ASC.");
+      (action === "ESCALATE_BOARD_FREEZE_AND_EGM"
+        ? "Escalated for board review and lawful decision; no automatic account freeze was performed."
+        : action === "CONFIRM_FRAUD_GENERATE_GOAML_STR"
+        ? "Fraud confirmed by authorised human review based on the recorded evidence."
+        : "Reviewed supporting evidence; cleared by authorised ASC auditor.");
 
-    const apiRes = await apiFetch<{ sealed_hash?: string }>(
+    const apiRes = await apiFetch<{ verdict_sha256?: string; status?: string; ledger_id?: string }>(
       `/asc/alerts/${encodeURIComponent(selectedAlert.id)}/verdict`,
       {
         method: "POST",
         body: JSON.stringify({
           verdict: action,
-          auditor_note: noteText,
+          rationale: noteText,
         }),
       }
     );
 
-    const timestamp =
-      new Date().toLocaleTimeString("en-US", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }) + " NST";
-
-    const sealedHash =
-      apiRes.data?.sealed_hash ||
-      (await sha256Hex(
-        `${selectedAlert.id}|${action}|${noteText}|${timestamp}`
-      ));
+    if (!apiRes.ok || !apiRes.data?.verdict_sha256) {
+      setSealingVerdict(false);
+      return;
+    }
+    const timestamp = new Date().toLocaleString();
+    const sealedHash = apiRes.data.verdict_sha256;
 
     setAlerts((prev) =>
       prev.map((item) =>
@@ -358,10 +344,10 @@ export default function AuditorWorkbenchPage() {
   };
 
   const verdictLabel = (action: VerdictAction) => {
-    if (action === "FREEZE_ACCOUNT") {
+    if (action === "ESCALATE_BOARD_FREEZE_AND_EGM") {
       return t("⚠ खाता रोक्का (FREEZE)", "⚠ ACCOUNT FROZEN");
     }
-    if (action === "ESCALATE_NCRA") {
+    if (action === "CONFIRM_FRAUD_GENERATE_GOAML_STR") {
       return t("⚠ NCRA मा पठाइयो", "⚠ ESCALATED TO NCRA");
     }
     return t("✓ स्वच्छ प्रमाणित", "✓ CLEARED / APPROVED");
@@ -717,7 +703,7 @@ export default function AuditorWorkbenchPage() {
                   <p className="mb-2.5 text-xs font-extrabold tracking-wide text-[#111111] uppercase">
                     {t(
                       "अलर्ट उत्पन्न हुनुका प्रमाणित कारणहरू",
-                      "Deterministic Risk Factors Detected"
+                      "AI-Detected Indicators and Evidence"
                     )}
                   </p>
                   <ul className="space-y-2">
@@ -741,7 +727,7 @@ export default function AuditorWorkbenchPage() {
                   {selectedAlert.verdict ? (
                     <div
                       className={`rounded-2xl border-2 p-4 ${
-                        selectedAlert.verdict.action === "APPROVE_CLEAN"
+                        selectedAlert.verdict.action === "CLEARED_WITH_EVIDENCE"
                           ? `${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`
                           : `${FINANCE_THEME.debtBg} ${FINANCE_THEME.debtBorder}`
                       }`}
@@ -759,7 +745,7 @@ export default function AuditorWorkbenchPage() {
                         {selectedAlert.verdict.note}
                       </p>
                       <p className="mt-2 break-all font-mono text-[11px] font-bold text-neutral-700">
-                        SHA-256 Verdict Seal: {selectedAlert.verdict.sealed_hash}
+                        Signed verdict record: {selectedAlert.verdict.sealed_hash}
                       </p>
                     </div>
                   ) : (
@@ -785,25 +771,25 @@ export default function AuditorWorkbenchPage() {
                         <button
                           type="button"
                           disabled={sealingVerdict}
-                          onClick={() => handleSealVerdict("FREEZE_ACCOUNT")}
+                          onClick={() => handleSealVerdict("ESCALATE_BOARD_FREEZE_AND_EGM")}
                           className="rounded-xl border-2 border-[#111111] bg-[#991B1B] px-3 py-3 text-xs font-extrabold text-white transition hover:bg-[#7F1D1D] disabled:opacity-50"
                         >
-                          ⚠ {t("खाता रोक्का गर्नुहोस्", "Freeze Account")}
+                          ⚠ {t("खाता रोक्का गर्नुहोस्", "Escalate for Board Review")}
                         </button>
 
                         <button
                           type="button"
                           disabled={sealingVerdict}
-                          onClick={() => handleSealVerdict("ESCALATE_NCRA")}
+                          onClick={() => handleSealVerdict("CONFIRM_FRAUD_GENERATE_GOAML_STR")}
                           className="rounded-xl border-2 border-[#B45309] bg-[#FFFBEB] px-3 py-3 text-xs font-extrabold text-[#78350F] transition hover:bg-amber-100 disabled:opacity-50"
                         >
-                          ▲ {t("NCRA मा पठाउनुहोस्", "Escalate to NCRA")}
+                          ▲ {t("NCRA मा पठाउनुहोस्", "Confirm Fraud (Human Verdict)")}
                         </button>
 
                         <button
                           type="button"
                           disabled={sealingVerdict}
-                          onClick={() => handleSealVerdict("APPROVE_CLEAN")}
+                          onClick={() => handleSealVerdict("CLEARED_WITH_EVIDENCE")}
                           className="rounded-xl border-2 border-[#15803D] bg-[#ECFDF5] px-3 py-3 text-xs font-extrabold text-[#14532D] transition hover:bg-emerald-100 disabled:opacity-50"
                         >
                           ✓ {t("स्वच्छ भनी स्वीकृत", "Mark Cleared")}
