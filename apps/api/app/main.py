@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import auth, transactions, asc, member, recon, exports, organizations, audit
+from app.api.v1 import auth, transactions, asc, member, recon, exports, organizations, audit, realtime
 from app.core.db import dispose_db
 from app.core.tenant_db import initialize_core_database
 
@@ -40,6 +40,7 @@ for router in (
     exports.router,
     organizations.router,
     audit.router,
+    realtime.router,
 ):
     app.include_router(router, prefix="/api/v1")
 
@@ -47,3 +48,4 @@ for router in (
 @app.get("/health")
 async def health():
     return {"status": "ok", "service": "sahakari-shield-api"}
+

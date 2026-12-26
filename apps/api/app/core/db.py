@@ -44,6 +44,8 @@ async def get_db(
             try:
                 yield session
                 await session.commit()
+                from app.core.realtime import publish_committed_events
+                await publish_committed_events(session)
             except Exception:
                 await session.rollback()
                 raise
@@ -55,6 +57,8 @@ async def get_db(
         try:
             yield session
             await session.commit()
+            from app.core.realtime import publish_committed_events
+            await publish_committed_events(session)
         except Exception:
             await session.rollback()
             raise
@@ -65,3 +69,4 @@ async def dispose_db() -> None:
     from app.core.tenant_db import dispose_tenant_engines
 
     await dispose_tenant_engines()
+

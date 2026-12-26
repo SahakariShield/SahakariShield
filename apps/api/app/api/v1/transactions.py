@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_roles
 from app.core.db import get_db
+from app.core.realtime import queue_event, publish_committed_events
 from app.intelligence.worker import run_tier2_scan
 from app.ledger.service import append_entry
 from app.models import LedgerEntry, TransactionDraft
@@ -148,6 +149,7 @@ async def create_draft(
     )
     db.add(draft)
     await db.flush()
+    queue_event(db, user["coop_id"], "draft_created", {"draft_id": str(draft.draft_id), "reference_no": draft.reference_no})
     return {"draft_id": str(draft.draft_id), "status": draft.status,
             "reference_no": draft.reference_no, "maker_user_id": str(draft.maker_user_id)}
 
@@ -195,7 +197,9 @@ async def approve_draft(
     draft.checker_user_id = user["user_id"]
     draft.ledger_id = UUID(result["ledger_id"])
     draft.decided_at = datetime.now(UTC)
+    queue_event(db, user["coop_id"], "transaction_committed", {"draft_id": str(draft.draft_id), "ledger_id": result["ledger_id"]})
     await db.commit()
+    await publish_committed_events(db)
     if transaction["entry_type"] in {"LOAN_DISBURSEMENT", "LOAN_REPAYMENT"}:
         background_tasks.add_task(run_tier2_scan, str(user["coop_id"]), result["ledger_id"])
     return {**result, "draft_id": str(draft.draft_id), "status": draft.status}
@@ -220,7 +224,9 @@ async def reject_draft(
     draft.status = "REJECTED"
     draft.checker_user_id = user["user_id"]
     draft.decided_at = datetime.now(UTC)
+    queue_event(db, user["coop_id"], "draft_rejected", {"draft_id": str(draft.draft_id)})
     await db.commit()
+    await publish_committed_events(db)
     return {"draft_id": str(draft.draft_id), "status": draft.status}
 
 
@@ -248,7 +254,10 @@ async def commit(
         if exc.status_code == 422 and isinstance(exc.detail, dict) and "violations" in exc.detail:
             return JSONResponse(status_code=422, content=_blocked_response(exc.detail))
         raise
+    queue_event(db, user["coop_id"], "transaction_committed", {"ledger_id": result["ledger_id"], "transaction_id": result.get("transaction_id")})
     await db.commit()
+    await publish_committed_events(db)
     if payload.entry_type in {"LOAN_DISBURSEMENT", "LOAN_REPAYMENT"}:
         background_tasks.add_task(run_tier2_scan, str(user["coop_id"]), result["ledger_id"])
     return result
+

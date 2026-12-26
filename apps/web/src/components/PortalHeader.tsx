@@ -17,7 +17,7 @@ import {
   Globe,
   ArrowRight,
 } from "lucide-react";
-import { AuthSession, clearAuth, getAuth } from "@/lib/api";
+import { AuthSession, clearAuth, connectRealtimeUpdates, getAuth } from "@/lib/api";
 import {
   DEFAULT_COOP_SLUG,
   getAllVerifiedCoops,
@@ -65,11 +65,13 @@ export default function PortalHeader() {
   useEffect(() => {
     const sync = () => setSession(getAuth());
     sync();
+    const disconnectRealtime = connectRealtimeUpdates();
     setNow(new Date());
     const timer = setInterval(() => setNow(new Date()), 30000);
     window.addEventListener("sahakarishield-auth-change", sync);
     window.addEventListener("storage", sync);
     return () => {
+      disconnectRealtime();
       clearInterval(timer);
       window.removeEventListener("sahakarishield-auth-change", sync);
       window.removeEventListener("storage", sync);

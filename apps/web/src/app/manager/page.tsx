@@ -140,7 +140,12 @@ export default function ManagerPage() {
     return subscribeLiveLedger(sync);
   }, []);
 
-  useEffect(() => { void refreshPendingDrafts(); }, []);
+  useEffect(() => {
+    void refreshPendingDrafts();
+    const onRealtimeUpdate = () => { void refreshPendingDrafts(); };
+    window.addEventListener("sahakarishield-live-update", onRealtimeUpdate);
+    return () => window.removeEventListener("sahakarishield-live-update", onRealtimeUpdate);
+  }, []);
 
   const coop =
     getVerifiedCoop(session?.coop_slug) || getVerifiedCoop(DEFAULT_COOP_SLUG)!;

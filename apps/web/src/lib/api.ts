@@ -96,6 +96,9 @@ export async function apiFetch<T = unknown>(
   if (session?.token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${session.token}`);
   }
+  if (session?.coop_id && !headers.has("X-Organization-ID")) {
+    headers.set("X-Organization-ID", session.coop_id);
+  }
 
   const url = endpoint.startsWith("http")
     ? endpoint
@@ -150,4 +153,62 @@ export async function apiFetch<T = unknown>(
           : "Network error: Backend API unreachable.",
     };
   }
+}
+
+
+/** Authenticated server-pushed updates. Demo localStorage data is not modified. */
+export function connectRealtimeUpdates(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const controller = new AbortController();
+  let stopped = false;
+  let retryDelay = 1000;
+
+  const consume = async () => {
+    while (!stopped) {
+      const session = getAuth();
+      if (!session?.token) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        continue;
+      }
+      try {
+        const response = await fetch(`${API_BASE}/realtime/events`, {
+          headers: { Authorization: `Bearer ${session.token}`, "X-Organization-ID": session.coop_id },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body) throw new Error(`Realtime connection failed (${response.status})`);
+        retryDelay = 1000;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!stopped) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+          for (const frame of frames) {
+            if (!frame.includes("event: update")) continue;
+            const dataLine = frame.split("\n").find((line) => line.startsWith("data:"));
+            if (!dataLine) continue;
+            try {
+              const event = JSON.parse(dataLine.slice(5).trim());
+              window.dispatchEvent(new CustomEvent("sahakarishield-live-update", { detail: event }));
+            } catch { /* Ignore malformed event frames and keep the stream alive. */ }
+          }
+        }
+      } catch (error) {
+        if (stopped || (error instanceof DOMException && error.name === "AbortError")) break;
+      }
+      if (!stopped) {
+        await new Promise((resolve) => window.setTimeout(resolve, retryDelay));
+        retryDelay = Math.min(retryDelay * 2, 15000);
+      }
+    }
+  };
+  void consume();
+  return () => {
+    stopped = true;
+    controller.abort();
+  };
 }

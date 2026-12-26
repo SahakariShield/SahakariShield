@@ -164,6 +164,19 @@ export default function MemberDashboardPage() {
       }
     );
 
+    const refreshBackendSnapshot = () => {
+      apiFetch<{ total_savings_paisa?: number }>("/member/me/exposure").then((res) => {
+        if (res.ok && typeof res.data?.total_savings_paisa === "number") setBaseSavingsPaisa(res.data.total_savings_paisa);
+      });
+      apiFetch<{ score?: number; max_eligible_paisa?: number }>("/member/me/credit-eligibility").then((res) => {
+        if (res.ok && res.data) {
+          if (typeof res.data.score === "number") setCreditScore(res.data.score);
+          if (typeof res.data.max_eligible_paisa === "number") setMaxEligibleLoanPaisa(res.data.max_eligible_paisa);
+        }
+      });
+    };
+    window.addEventListener("sahakarishield-live-update", refreshBackendSnapshot);
+
     apiFetch<{ score?: number; max_eligible_paisa?: number }>(
       "/member/me/credit-eligibility"
     ).then((res) => {
@@ -175,7 +188,10 @@ export default function MemberDashboardPage() {
       }
     });
 
-    return unsub;
+    return () => {
+      unsub();
+      window.removeEventListener("sahakarishield-live-update", refreshBackendSnapshot);
+    };
   }, []);
 
   const coop =
