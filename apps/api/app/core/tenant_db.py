@@ -20,7 +20,7 @@ TENANT_DATABASE_URL = os.getenv("TENANT_DATABASE_URL", "postgresql+asyncpg://sah
 _tenant_engines = {}
 
 def tenant_url(db_name: str) -> str:
-    return str(make_url(TENANT_DATABASE_URL).set(database=db_name))
+    return make_url(TENANT_DATABASE_URL).set(database=db_name).render_as_string(hide_password=False)
 
 def _tenant_engine(db_name: str):
     if db_name not in _tenant_engines:
@@ -38,7 +38,7 @@ async def initialize_core_database():
     finally:
         await admin.dispose()
 
-    core_admin = create_async_engine(str(make_url(ADMIN_DATABASE_URL).set(database="sahakarishield_core")))
+    core_admin = create_async_engine(make_url(ADMIN_DATABASE_URL).set(database="sahakarishield_core"))
     try:
         async with core_admin.begin() as conn:
             await conn.execute(text("GRANT CONNECT ON DATABASE sahakarishield_core TO sahakari_app"))
@@ -145,7 +145,7 @@ async def provision_organization(
     try:
         api_root = Path(__file__).resolve().parents[2]
         cfg = Config(str(api_root / "alembic.ini"))
-        cfg.set_main_option("sqlalchemy.url", str(make_url(ADMIN_DATABASE_URL).set(database=db_name)).replace("%", "%%"))
+        cfg.set_main_option("sqlalchemy.url", make_url(ADMIN_DATABASE_URL).set(database=db_name).render_as_string(hide_password=False).replace("%", "%%"))
         await asyncio.to_thread(command.upgrade, cfg, "head")
 
         tenant_engine = create_async_engine(tenant_url(db_name))
