@@ -132,6 +132,12 @@ async def create_draft(
     if existing:
         raise HTTPException(409, "A pending draft already uses this voucher reference")
     transaction = payload.model_dump(mode="json")
+    # Actor identities are reserved server-owned audit fields. Do not persist
+    # similarly named client metadata where it could confuse downstream review.
+    client_metadata = transaction.get("payload")
+    if isinstance(client_metadata, dict):
+        for reserved_key in ("maker_user_id", "checker_user_id", "_maker_user_id"):
+            client_metadata.pop(reserved_key, None)
     policy = await validate_transaction(transaction, user, db)
     if not policy["valid"]:
         return JSONResponse(status_code=422, content=_blocked_response(policy))
