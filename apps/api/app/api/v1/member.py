@@ -4,7 +4,7 @@ import binascii
 import json
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -139,3 +139,17 @@ async def payroll(
         "new_score": eligibility["behavior_score"],
         "new_max_eligible_paisa": _max_eligible_paisa(coop, member),
     }
+
+
+@router.get("/lookup")
+async def lookup_member(
+    phone: str = Query(min_length=10, max_length=15),
+    user: dict = Depends(require_roles(["TELLER", "MANAGER", "AAMA_ADMIN"])),
+    db: AsyncSession = Depends(get_db),
+):
+    member = (await db.execute(select(Member).where(
+        Member.coop_id == user["coop_id"], Member.phone == phone
+    ))).scalar_one_or_none()
+    if member is None:
+        raise HTTPException(404, "Member phone is not registered in this cooperative")
+    return {"member_id": str(member.member_id), "full_name": member.full_name_en, "phone": member.phone}

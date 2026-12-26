@@ -2,11 +2,15 @@
 import hmac
 import json
 import os
-from fastapi import APIRouter, Header, HTTPException
+
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from app.core.tenant_db import CORE_DATABASE_URL, provision_organization
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from app.core.db import get_db
+from app.core.tenant_db import CORE_DATABASE_URL, provision_organization, resolve_organization
+from app.models import Cooperative
 
 router = APIRouter(prefix="/platform", tags=["platform administration"])
 
@@ -105,3 +109,15 @@ async def update_platform_setting(setting_key: str, payload: SettingsUpdate, x_p
         return {"setting_key": setting_key, "value": payload.settings, "status": "saved"}
     finally:
         await engine.dispose()
+
+
+@router.get("/organizations/public/{slug}")
+async def get_public_organization(slug: str, db: AsyncSession = Depends(get_db)):
+    """Return only the public tenant identity required before login."""
+    org = await resolve_organization(slug)
+    if org is not None:
+        return {"coop_id": str(org["organization_id"]), "slug": org["slug"], "display_name": org["display_name"]}
+    cooperative = (await db.execute(select(Cooperative).where(Cooperative.slug == slug))).scalar_one_or_none()
+    if cooperative is None:
+        raise HTTPException(404, "Cooperative not found")
+    return {"coop_id": str(cooperative.coop_id), "slug": cooperative.slug, "display_name": cooperative.name_en}

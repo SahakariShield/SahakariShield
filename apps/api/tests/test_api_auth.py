@@ -167,6 +167,8 @@ async def test_all_five_roles_match_every_tenant_route_guard():
         "GET /exports/{portal}": {"MANAGER"},
         "POST /platform/organizations": "PLATFORM_KEY",
         "GET /platform/organizations": "PLATFORM_KEY",
+        "GET /platform/organizations/public/{slug}": None,
+        "GET /member/lookup": {"TELLER", "MANAGER", "AAMA_ADMIN"},
         "PUT /platform/organizations/{slug}/settings": "PLATFORM_KEY",
         "GET /platform/settings": "PLATFORM_KEY",
         "PUT /platform/settings/{setting_key}": "PLATFORM_KEY",
@@ -202,7 +204,7 @@ async def test_all_five_roles_match_every_tenant_route_guard():
                     ),
                     None,
                 )
-                if route.path.startswith("/platform/"):
+                if route.path.startswith("/platform/") and route.path != "/platform/organizations/public/{slug}":
                     actual[key] = "PLATFORM_KEY"
                 elif user_dependency is None:
                     actual[key] = None
