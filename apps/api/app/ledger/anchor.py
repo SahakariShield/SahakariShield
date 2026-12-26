@@ -6,7 +6,7 @@ Implements the Niural Pay cryptographic verification pattern:
   2. Compute the daily binary Merkle root via FROZEN `merkle.py`.
   3. Build domain-separated RFC 8785 `anchor_message` and sign with Ed25519.
   4. Request an external RFC 3161 timestamp from FreeTSA (5s timeout); if unreachable,
-     missing CA cert, or disabled for historic seed days, degrade gracefully to
+     missing cert, or disabled for historic seed days, degrade gracefully to
      `LOCAL_DEV_KEY` with an explicit fallback reason.
   5. Insert immutable checkpoint into `merkle_anchors` and advance `day_end_closed_date`.
 
@@ -17,6 +17,8 @@ for Module D (`verify.py`) and Member 2's Niural Global Payroll proof connector 
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import logging
 import os
 import re
@@ -259,7 +261,7 @@ def build_anchor_message(
 
 
 # ---------------------------------------------------------------------------
-# RFC 3161 External Witness Client (FreeTSA + Clean LOCAL_DEV_KEY Fallback)
+# RFC 3161 External Witness Client (FreeTSA + RSA/ECDSA Verify + Fallback)
 # ---------------------------------------------------------------------------
 
 
@@ -268,7 +270,6 @@ def _coerce_tsa_token_der(raw_response: Any) -> bytes:
     if isinstance(raw_response, (bytes, bytearray)):
         return bytes(raw_response)
 
-    # If a tuple (tst_bytes, ...) or pyasn1 TimeStampResp/TimeStampToken is returned:
     if isinstance(raw_response, tuple) and raw_response:
         return _coerce_tsa_token_der(raw_response[0])
 
@@ -280,6 +281,68 @@ def _coerce_tsa_token_der(raw_response: Any) -> bytes:
         raise TypeError(
             f"Unsupported rfc3161ng timestamp return type: {type(raw_response).__name__}"
         ) from exc
+
+
+def _verify_tsa_token(token_der: bytes, cert_bytes: bytes, message: bytes) -> None:
+    """Verify an RFC 3161 token, working around rfc3161ng 2.1.3's RSA-only EC bug."""
+    import rfc3161ng
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+    from pyasn1.codec.der import decoder as der_decoder
+    from pyasn1.codec.der import encoder as der_encoder
+    from pyasn1_modules import rfc3161
+
+    try:
+        rfc3161ng.check_timestamp(
+            token_der,
+            certificate=cert_bytes,
+            data=message,
+            hashname="sha256",
+        )
+        return
+    except TypeError:
+        # rfc3161ng 2.1.3 assumes RSAPublicKey.verify (4 args); handle EC certs via cryptography
+        pass
+
+    tst, _ = der_decoder.decode(token_der, asn1Spec=rfc3161.TimeStampToken())
+    tst_info_bytes = bytes(tst["content"]["encapContentInfo"]["eContent"])
+    tst_info, _ = der_decoder.decode(tst_info_bytes, asn1Spec=rfc3161.TSTInfo())
+
+    # 1. Verify message imprint matches SHA-256(message)
+    expected_digest = hashlib.sha256(message).digest()
+    token_digest = bytes(tst_info["messageImprint"]["hashedMessage"])
+    if not hmac.compare_digest(token_digest, expected_digest):
+        raise ValueError("TSA token messageImprint does not match anchor_message SHA-256")
+
+    # 2. Verify CMS SignerInfo signature against pinned FreeTSA certificate
+    signer_info = tst["content"]["signerInfos"][0]
+    signature = bytes(signer_info["signature"])
+    signed_attrs = signer_info["signedAttrs"]
+
+    if signed_attrs.hasValue():
+        # RFC 5652: re-encode SignedAttrs with EXPLICIT SET OF tag (0x31) for verification
+        attrs_der = bytearray(der_encoder.encode(signed_attrs))
+        attrs_der[0] = 0x31
+        signed_bytes = bytes(attrs_der)
+    else:
+        signed_bytes = tst_info_bytes
+
+    cert = x509.load_pem_x509_certificate(cert_bytes)
+    pub = cert.public_key()
+    digest_oid = str(signer_info["digestAlgorithm"]["algorithm"])
+    hash_alg = {
+        "2.16.840.1.101.3.4.2.1": hashes.SHA256(),
+        "2.16.840.1.101.3.4.2.2": hashes.SHA384(),
+        "2.16.840.1.101.3.4.2.3": hashes.SHA512(),
+    }.get(digest_oid, hashes.SHA256())
+
+    if isinstance(pub, ec.EllipticCurvePublicKey):
+        pub.verify(signature, signed_bytes, ec.ECDSA(hash_alg))
+    elif isinstance(pub, rsa.RSAPublicKey):
+        pub.verify(signature, signed_bytes, padding.PKCS1v15(), hash_alg)
+    else:
+        raise TypeError(f"Unsupported TSA public key type: {type(pub).__name__}")
 
 
 def request_tsa_timestamp(
@@ -309,7 +372,7 @@ def request_tsa_timestamp(
         ca_cert_path, "SAHAKARI_FREETSA_CACERT_PATH", DEFAULT_FREETSA_CACERT_PATH
     )
     if not cert_file.exists():
-        reason = f"Pinned FreeTSA CA cert missing at {cert_file}; fell back to LOCAL_DEV_KEY."
+        reason = f"Pinned FreeTSA cert missing at {cert_file}; fell back to LOCAL_DEV_KEY."
         logger.warning(reason)
         return TSAResult(
             provider=PROVIDER_LOCAL_DEV_KEY,
@@ -333,13 +396,8 @@ def request_tsa_timestamp(
         if not token_der:
             raise ValueError("Empty DER token returned by TSA")
 
-        # Verify immediately against pinned FreeTSA CA cert before trusting the token
-        rfc3161ng.check_timestamp(
-            token_der,
-            certificate=cert_bytes,
-            data=message,
-            hashname="sha256",
-        )
+        # Verify immediately against pinned FreeTSA cert (supports both RSA & EC keys)
+        _verify_tsa_token(token_der, cert_bytes, message)
         return TSAResult(
             provider=PROVIDER_RFC3161_TSA,
             tsa_token_der=token_der,
