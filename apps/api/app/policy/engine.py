@@ -217,6 +217,9 @@ async def validate_transaction(
                 violations.append({
                     "rule_code": "GUARANTOR_SELF_GUARANTEE",
                     "field": "guarantor_member_id",
+                    "actual": str(member.member_id),
+                    "legal_limit": "Independent non-borrower member",
+                    "law_citation": "Cooperatives Act, 2017 — Independent Guarantor Rule",
                     "detail": "A borrower cannot guarantee their own loan.",
                 })
             guarantors = (
@@ -256,6 +259,9 @@ async def validate_transaction(
                 violations.append({
                     "rule_code": "DIRECTOR_GUARANTOR_BAN",
                     "field": "guarantor_member_id",
+                    "actual": "BOARD_DIRECTOR",
+                    "legal_limit": "Non-Director Member Only",
+                    "law_citation": "Cooperatives Act, 2017 — Sec. 46 & NCRA Ch. 7 para 1.6",
                     "detail": "A BOARD_DIRECTOR cannot guarantee a loan.",
                 })
 

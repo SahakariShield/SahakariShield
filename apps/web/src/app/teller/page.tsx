@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Landmark,
   CheckCircle2,
@@ -46,10 +46,34 @@ import DeviationTable from "@/components/DeviationTable";
 
 type CounterTxType = "DEPOSIT" | "WITHDRAWAL";
 
+interface BackendTellerState {
+  coop: {
+    total_deposits_paisa: number;
+    liquid_reserve_paisa: number;
+    liquidity_pct: number;
+    day_end_closed_date: string | null;
+    next_open_business_date: string;
+  };
+  members: Array<{
+    member_id: string;
+    member_uuid: string;
+    coop_slug: string;
+    name_en: string;
+    name_ne: string;
+    phone: string;
+    role: "DEPOSITOR" | "BOARD_DIRECTOR";
+    savings_paisa: number;
+    debt_paisa: number;
+    share_capital_paisa: number;
+  }>;
+  ledger_entries: LiveTransaction[];
+}
+
 export default function TellerCounterPage() {
   const { lang, t } = useLanguage();
   const [session, setSession] = useState<AuthSession | null>(null);
   const [ledgerTxs, setLedgerTxs] = useState<LiveTransaction[]>([]);
+  const [backendState, setBackendState] = useState<BackendTellerState | null>(null);
 
   const [txType, setTxType] = useState<CounterTxType>("DEPOSIT");
   const [memberId, setMemberId] = useState("M0014");
@@ -63,42 +87,87 @@ export default function TellerCounterPage() {
   const [blockMessage, setBlockMessage] = useState("");
   const [lastReceipt, setLastReceipt] = useState<LiveTransaction | null>(null);
 
+  const syncBackendState = useCallback(async () => {
+    const res = await apiFetch<BackendTellerState>("/transactions/live-state");
+    if (res.ok && res.data) {
+      setBackendState(res.data);
+    }
+  }, []);
+
   useEffect(() => {
     setSession(getAuth());
-    const sync = () => setLedgerTxs(getLiveTransactions());
+    const sync = () => {
+      setLedgerTxs(getLiveTransactions());
+      void syncBackendState();
+    };
     sync();
     return subscribeLiveLedger(sync);
-  }, []);
+  }, [syncBackendState]);
 
   const coop =
     getVerifiedCoop(session?.coop_slug) || getVerifiedCoop(DEFAULT_COOP_SLUG)!;
 
+  const activeLedgerTxs = backendState ? backendState.ledger_entries : ledgerTxs;
   const verifiedMembers = getAllVerifiedMembers();
-  const matchedMember = getVerifiedMember(memberId);
+  const normalizedIdKey = memberId.trim().toUpperCase();
+  const backendMember =
+    backendState?.members.find(
+      (m) => m.member_id.trim().toUpperCase() === normalizedIdKey
+    ) || null;
+  const localMatched = getVerifiedMember(memberId);
+  const matchedMember = backendMember
+    ? {
+        member_id: backendMember.member_id,
+        coop_slug: backendMember.coop_slug,
+        name_en: backendMember.name_en,
+        name_ne: localMatched?.name_ne || backendMember.name_ne,
+        phone: backendMember.phone || localMatched?.phone || "",
+        role: backendMember.role,
+        base_savings_paisa: backendMember.savings_paisa,
+        base_debt_paisa: backendMember.debt_paisa,
+        share_capital_paisa: backendMember.share_capital_paisa,
+      }
+    : localMatched;
+
   const memberLiveBalances = matchedMember
-    ? computeMemberLiveBalances(
-        matchedMember.member_id,
-        matchedMember.base_savings_paisa,
-        matchedMember.base_debt_paisa,
-        ledgerTxs
-      )
+    ? backendMember
+      ? {
+          savingsPaisa: backendMember.savings_paisa,
+          debtPaisa: backendMember.debt_paisa,
+          memberHistory: activeLedgerTxs.filter(
+            (tx) => tx.member_id.trim().toUpperCase() === normalizedIdKey
+          ),
+        }
+      : computeMemberLiveBalances(
+          matchedMember.member_id,
+          matchedMember.base_savings_paisa,
+          matchedMember.base_debt_paisa,
+          ledgerTxs
+        )
     : null;
 
-  const liveStats = computeCoopLiveStats(
-    coop.stats.total_deposits_paisa,
-    coop.stats.liquidity_pct,
-    ledgerTxs
-  );
+  const liveStats = backendState
+    ? {
+        depositsPaisa: backendState.coop.total_deposits_paisa,
+        liquidReservePaisa: backendState.coop.liquid_reserve_paisa,
+        liquidityPct: backendState.coop.liquidity_pct,
+        newLoansDisbursedPaisa: 0,
+      }
+    : computeCoopLiveStats(
+        coop.stats.total_deposits_paisa,
+        coop.stats.liquidity_pct,
+        ledgerTxs
+      );
 
   // Exact string-to-paisa integer parser
   const amountPaisa = nprToPaisa(amountNPR);
-  const isDuplicateRef = isDuplicateReference(referenceNo, ledgerTxs);
+  const isDuplicateRef = isDuplicateReference(referenceNo, activeLedgerTxs);
   const isOverdraft =
     txType === "WITHDRAWAL" &&
     memberLiveBalances !== null &&
     amountPaisa > memberLiveBalances.savingsPaisa;
 
-  const counterTxs = ledgerTxs.filter(
+  const counterTxs = activeLedgerTxs.filter(
     (tx) =>
       tx.transaction_type === "DEPOSIT" || tx.transaction_type === "WITHDRAWAL"
   );
@@ -238,8 +307,13 @@ export default function TellerCounterPage() {
 
       const member = matchedMember!;
       const cleanRef = referenceNo.trim().toUpperCase();
-      const memberUuid = toBackendUuid(member.member_id);
+      const memberUuid =
+        backendMember?.member_uuid || toBackendUuid(member.member_id);
       const backendChannel = channel === "CONNECT_IPS" ? "CONNECTIPS" : channel;
+      const makerUserId =
+        session?.role === "TELLER"
+          ? "aaaa0001-0000-4000-8000-000000000001"
+          : "aaaa0002-0000-4000-8000-000000000002";
 
       let committedId: string | undefined;
       if (memberUuid) {
@@ -250,9 +324,10 @@ export default function TellerCounterPage() {
           amount_paisa: amountPaisa,
           reference_no: cleanRef,
           purpose: purpose.trim(),
+          business_date: backendState?.coop.next_open_business_date || undefined,
           guarantor_role: "NONE",
           payload: {
-            maker_user_id: "aaaa0001-0000-4000-8000-000000000001",
+            maker_user_id: makerUserId,
           },
         };
         const res = await apiFetch<{ transaction_id?: string }>(
@@ -303,6 +378,7 @@ export default function TellerCounterPage() {
 
       const updated = addLiveTransaction(newTx);
       setLedgerTxs(updated);
+      await syncBackendState();
       setLastReceipt(newTx);
       setReferenceNo(
         `${channel === "CASH" ? "CASH-VCH" : "NABIL-2026"}-${Math.floor(

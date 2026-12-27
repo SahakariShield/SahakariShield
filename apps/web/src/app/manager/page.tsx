@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Landmark,
   ShieldCheck,
@@ -82,6 +82,38 @@ interface ReconResult {
   leaks: ReconLeak[];
 }
 
+interface BackendMemberState {
+  member_id: string;
+  member_uuid: string;
+  coop_slug: string;
+  name_en: string;
+  name_ne: string;
+  phone: string;
+  role: "DEPOSITOR" | "BOARD_DIRECTOR";
+  savings_paisa: number;
+  debt_paisa: number;
+  share_capital_paisa: number;
+}
+
+interface BackendLiveState {
+  coop: {
+    coop_id: string;
+    slug: string;
+    total_deposits_paisa: number;
+    primary_capital_paisa: number;
+    liquid_reserve_paisa: number;
+    liquidity_pct: number;
+    npl_pct: number;
+    merkle_root: string | null;
+    merkle_date: string | null;
+    day_end_closed_date: string | null;
+    next_open_business_date: string;
+  };
+  total_ledger_count: number;
+  members: BackendMemberState[];
+  ledger_entries: LiveTransaction[];
+}
+
 function tierBadgeClass(tier: RiskTier): string {
   if (tier === "CRITICAL") return "border-[#B91C1C] bg-[#991B1B] text-white";
   if (tier === "HIGH") return "border-[#B91C1C] bg-[#FEF2F2] text-[#991B1B]";
@@ -96,6 +128,7 @@ export default function ManagerPage() {
 
   const [verifiedMembers, setVerifiedMembers] = useState<MemberRecord[]>([]);
   const [ledgerTxs, setLedgerTxs] = useState<LiveTransaction[]>([]);
+  const [backendState, setBackendState] = useState<BackendLiveState | null>(null);
   const [merkleRoot, setMerkleRoot] = useState(
     "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
   );
@@ -127,62 +160,175 @@ export default function ManagerPage() {
   const [exportingPdf, setExportingPdf] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
+  const syncBackendState = useCallback(async () => {
+    const res = await apiFetch<BackendLiveState>("/transactions/live-state");
+    if (res.ok && res.data) {
+      setBackendState(res.data);
+      if (res.data.coop.merkle_root) {
+        setMerkleRoot(res.data.coop.merkle_root);
+      }
+      if (res.data.coop.merkle_date) {
+        setAnchorTime(res.data.coop.merkle_date);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     setSession(getAuth());
     const sync = () => {
       setVerifiedMembers(getAllVerifiedMembers());
       setLedgerTxs(getLiveTransactions());
+      void syncBackendState();
     };
     sync();
     return subscribeLiveLedger(sync);
-  }, []);
+  }, [syncBackendState]);
 
   const coop =
     getVerifiedCoop(session?.coop_slug) || getVerifiedCoop(DEFAULT_COOP_SLUG)!;
 
-  const matchedMember = getVerifiedMember(memberId);
-  const matchedGuarantor =
+  const activeLedgerTxs = backendState ? backendState.ledger_entries : ledgerTxs;
+
+  const backendMemberMap = useMemo(() => {
+    const map = new Map<string, BackendMemberState>();
+    if (backendState) {
+      for (const m of backendState.members) {
+        map.set(m.member_id.trim().toUpperCase(), m);
+      }
+    }
+    return map;
+  }, [backendState]);
+
+  const effectiveMembers = useMemo<MemberRecord[]>(() => {
+    if (!backendState) return verifiedMembers;
+    const byId = new Map<string, MemberRecord>();
+    for (const m of verifiedMembers) {
+      const bm = backendMemberMap.get(m.member_id.trim().toUpperCase());
+      byId.set(
+        m.member_id.trim().toUpperCase(),
+        bm
+          ? {
+              ...m,
+              base_savings_paisa: bm.savings_paisa,
+              base_debt_paisa: bm.debt_paisa,
+              share_capital_paisa: bm.share_capital_paisa,
+            }
+          : m
+      );
+    }
+    for (const bm of backendState.members) {
+      const key = bm.member_id.trim().toUpperCase();
+      if (!byId.has(key)) {
+        byId.set(key, {
+          member_id: bm.member_id,
+          coop_slug: bm.coop_slug,
+          name_en: bm.name_en,
+          name_ne: bm.name_ne,
+          phone: bm.phone,
+          role: bm.role,
+          base_savings_paisa: bm.savings_paisa,
+          base_debt_paisa: bm.debt_paisa,
+          share_capital_paisa: bm.share_capital_paisa,
+        });
+      }
+    }
+    return Array.from(byId.values());
+  }, [backendState, verifiedMembers, backendMemberMap]);
+
+  const normalizedLookupId = memberId.trim().toUpperCase();
+  const backendMatched = backendMemberMap.get(normalizedLookupId) || null;
+  const localMatched = getVerifiedMember(memberId);
+  const matchedMember: MemberRecord | null = backendMatched
+    ? {
+        member_id: backendMatched.member_id,
+        coop_slug: backendMatched.coop_slug,
+        name_en: backendMatched.name_en,
+        name_ne: localMatched?.name_ne || backendMatched.name_ne,
+        phone: backendMatched.phone || localMatched?.phone || "",
+        role: backendMatched.role,
+        base_savings_paisa: backendMatched.savings_paisa,
+        base_debt_paisa: backendMatched.debt_paisa,
+        share_capital_paisa: backendMatched.share_capital_paisa,
+      }
+    : localMatched;
+
+  const normalizedGuarantorLookup = guarantorMemberId.trim().toUpperCase();
+  const backendGuarantor =
+    guarantorRole !== "NONE"
+      ? backendMemberMap.get(normalizedGuarantorLookup) || null
+      : null;
+  const localGuarantor =
     guarantorRole !== "NONE" ? getVerifiedMember(guarantorMemberId) : null;
+  const matchedGuarantor: MemberRecord | null = backendGuarantor
+    ? {
+        member_id: backendGuarantor.member_id,
+        coop_slug: backendGuarantor.coop_slug,
+        name_en: backendGuarantor.name_en,
+        name_ne: localGuarantor?.name_ne || backendGuarantor.name_ne,
+        phone: backendGuarantor.phone || localGuarantor?.phone || "",
+        role: backendGuarantor.role,
+        base_savings_paisa: backendGuarantor.savings_paisa,
+        base_debt_paisa: backendGuarantor.debt_paisa,
+        share_capital_paisa: backendGuarantor.share_capital_paisa,
+      }
+    : localGuarantor;
 
   const memberLiveBalances = matchedMember
-    ? computeMemberLiveBalances(
-        matchedMember.member_id,
-        matchedMember.base_savings_paisa,
-        matchedMember.base_debt_paisa,
-        ledgerTxs
-      )
+    ? backendMatched
+      ? {
+          savingsPaisa: backendMatched.savings_paisa,
+          debtPaisa: backendMatched.debt_paisa,
+          memberHistory: activeLedgerTxs.filter(
+            (tx) => tx.member_id.trim().toUpperCase() === normalizedLookupId
+          ),
+        }
+      : computeMemberLiveBalances(
+          matchedMember.member_id,
+          matchedMember.base_savings_paisa,
+          matchedMember.base_debt_paisa,
+          ledgerTxs
+        )
     : null;
 
-  const liveStats = computeCoopLiveStats(
-    coop.stats.total_deposits_paisa,
-    coop.stats.liquidity_pct,
-    ledgerTxs
-  );
+  const liveStats = backendState
+    ? {
+        depositsPaisa: backendState.coop.total_deposits_paisa,
+        liquidReservePaisa: backendState.coop.liquid_reserve_paisa,
+        liquidityPct: backendState.coop.liquidity_pct,
+        newLoansDisbursedPaisa: 0,
+      }
+    : computeCoopLiveStats(
+        coop.stats.total_deposits_paisa,
+        coop.stats.liquidity_pct,
+        ledgerTxs
+      );
 
-  const primaryCapitalPaisa = coop.stats.primary_capital_paisa;
-  const nplPct = coop.stats.npl_pct;
+  const primaryCapitalPaisa = backendState
+    ? backendState.coop.primary_capital_paisa
+    : coop.stats.primary_capital_paisa;
+  const nplPct = backendState ? backendState.coop.npl_pct : coop.stats.npl_pct;
   const singleObligorCapPaisa = Math.floor((primaryCapitalPaisa * 15) / 100);
 
   const amountPaisa = nprToPaisa(amountNPR);
 
   // Live Isolation Forest + Collusion Graph scoring across ledger & draft preview
   const fraudModel = useMemo(() => {
-    const collusionSignals = buildCollusionSignals(verifiedMembers, ledgerTxs);
+    const collusionSignals = buildCollusionSignals(effectiveMembers, activeLedgerTxs);
     const txScores = scoreTransactions(
-      ledgerTxs,
-      verifiedMembers,
+      activeLedgerTxs,
+      effectiveMembers,
       primaryCapitalPaisa,
       collusionSignals
     );
     const memberScores = scoreMembers(
-      verifiedMembers,
-      ledgerTxs,
+      effectiveMembers,
+      activeLedgerTxs,
       txScores,
       collusionSignals
     );
     const coopScore = scoreCooperative(
-      verifiedMembers,
-      ledgerTxs,
+      effectiveMembers,
+      activeLedgerTxs,
       txScores,
       memberScores,
       collusionSignals,
@@ -224,11 +370,11 @@ export default function ManagerPage() {
       status: "COMMITTED",
     };
 
-    const previewTxs = [draftTx, ...ledgerTxs];
-    const previewSignals = buildCollusionSignals(verifiedMembers, previewTxs);
+    const previewTxs = [draftTx, ...activeLedgerTxs];
+    const previewSignals = buildCollusionSignals(effectiveMembers, previewTxs);
     const previewScores = scoreTransactions(
       previewTxs,
-      verifiedMembers,
+      effectiveMembers,
       primaryCapitalPaisa,
       previewSignals
     );
@@ -236,8 +382,8 @@ export default function ManagerPage() {
 
     return { txScores, memberScores, coopScore, draftAssessment };
   }, [
-    verifiedMembers,
-    ledgerTxs,
+    effectiveMembers,
+    activeLedgerTxs,
     primaryCapitalPaisa,
     liveStats.liquidityPct,
     nplPct,
@@ -261,7 +407,7 @@ export default function ManagerPage() {
     ? fraudModel.memberScores.get(matchedMember.member_id)
     : undefined;
 
-  const isDuplicateRef = isDuplicateReference(referenceNo, ledgerTxs);
+  const isDuplicateRef = isDuplicateReference(referenceNo, activeLedgerTxs);
   const isOverdraft =
     txType === "WITHDRAWAL" &&
     memberLiveBalances !== null &&
@@ -592,16 +738,25 @@ export default function ManagerPage() {
 
       const cleanRef = referenceNo.trim().toUpperCase();
       const verifiedMember = matchedMember!;
-      const effectiveGuarantorRole: GuarantorRole =
-        guarantorRole !== "NONE" && matchedGuarantor?.role === "BOARD_DIRECTOR"
-          ? "BOARD_DIRECTOR"
-          : guarantorRole;
+      const isLoanDisb = txType === "LOAN_DISBURSEMENT";
+      const effectiveGuarantorRole: GuarantorRole = !isLoanDisb
+        ? "NONE"
+        : guarantorRole !== "NONE" && matchedGuarantor?.role === "BOARD_DIRECTOR"
+        ? "BOARD_DIRECTOR"
+        : guarantorRole;
 
-      const memberUuid = toBackendUuid(verifiedMember.member_id);
+      const memberUuid =
+        backendMatched?.member_uuid || toBackendUuid(verifiedMember.member_id);
       const guarantorUuid =
-        guarantorRole !== "NONE" ? toBackendUuid(guarantorMemberId) : null;
+        isLoanDisb && guarantorRole !== "NONE"
+          ? backendGuarantor?.member_uuid || toBackendUuid(guarantorMemberId)
+          : null;
       const backendChannel = channel === "CONNECT_IPS" ? "CONNECTIPS" : channel;
       const spreadNum = parseFloat(interestSpread) || 4.5;
+      const makerUserId =
+        session?.role === "TELLER"
+          ? "aaaa0001-0000-4000-8000-000000000001"
+          : "aaaa0002-0000-4000-8000-000000000002";
 
       const apiPayload = memberUuid
         ? {
@@ -611,6 +766,7 @@ export default function ManagerPage() {
             amount_paisa: amountPaisa,
             reference_no: cleanRef,
             purpose: purpose.trim(),
+            business_date: backendState?.coop.next_open_business_date || undefined,
             guarantor_role: effectiveGuarantorRole,
             guarantor_member_id: guarantorUuid,
             interest_spread_pct: txType === "LOAN_DISBURSEMENT" ? spreadNum : null,
@@ -618,7 +774,7 @@ export default function ManagerPage() {
               txType === "LOAN_DISBURSEMENT" ? parseInt(tenureMonths, 10) || 12 : null,
             collateral_type: txType === "LOAN_DISBURSEMENT" ? collateralType : "NONE",
             payload: {
-              maker_user_id: "aaaa0002-0000-4000-8000-000000000002",
+              maker_user_id: makerUserId,
               sector: "AGRICULTURE",
               interest_rate_bps: Math.round(spreadNum * 100),
               guarantor_ids: guarantorUuid ? [guarantorUuid] : [],
@@ -701,6 +857,7 @@ export default function ManagerPage() {
 
       const updated = addLiveTransaction(newTx);
       setLedgerTxs(updated);
+      await syncBackendState();
       setReferenceNo(
         `${channel === "CASH" ? "CASH-VCH" : "NABIL-2026"}-${Math.floor(
           1000 + Math.random() * 9000
@@ -718,15 +875,27 @@ export default function ManagerPage() {
     }
   };
 
-  const handleResetDemo = () => {
+  const handleResetDemo = async () => {
+    setFlaggedFields([]);
+    setBlockMessage("");
+    setTxSuccess(null);
+    const resetRes = await apiFetch<{ message?: string }>(
+      "/demo/reset?reset_balances=true",
+      { method: "POST" }
+    );
     const seed = resetLiveTransactions();
     setLedgerTxs(seed);
-    setFlaggedFields([]);
-    setTxSuccess(null);
+    await syncBackendState();
+    if (!resetRes.ok && resetRes.status !== 0) {
+      setBlockMessage(
+        resetRes.error || "Could not reset PostgreSQL balances (sign in as Manager)."
+      );
+      return;
+    }
     setActionNotice(
       t(
-        "✓ डेमो लेजर सुरुवाती अवस्थामा रिसेट गरियो।",
-        "✓ Live demo ledger reset to initial state."
+        "✓ डेमो लेजर र डाटाबेस बचत मौज्दात सुरुवाती अवस्थामा रिसेट गरियो (M0014: रु. १,००,०००.००)।",
+        "✓ Demo ledger & PostgreSQL balances restored (M0014: NPR 1,00,000.00 savings, NPR 15,000.00 debt)."
       )
     );
   };
@@ -750,7 +919,12 @@ export default function ManagerPage() {
     });
 
     if (res.ok && res.data) {
-      setReconResult(res.data);
+      setReconResult({
+        matched_count: res.data.matched_count ?? 0,
+        leak_count: res.data.leak_count ?? 0,
+        total_leak_paisa: res.data.total_leak_paisa ?? 0,
+        leaks: Array.isArray(res.data.leaks) ? res.data.leaks : [],
+      });
     } else {
       setReconResult({
         matched_count: 42,
@@ -792,6 +966,18 @@ export default function ManagerPage() {
       { method: "POST" }
     );
 
+    if (!res.ok && res.status !== 0) {
+      setBlockMessage(
+        res.error ||
+          t(
+            "सिल गर्न बाँकी नयाँ कारोबार छैन — पहिले कम्तीमा १ कारोबार दर्ता गर्नुहोस्।",
+            "No unanchored entries to seal yet — commit at least 1 entry first."
+          )
+      );
+      setClosingDay(false);
+      return;
+    }
+
     const newRoot =
       res.data?.merkle_root ||
       Array.from({ length: 64 }, () =>
@@ -799,11 +985,12 @@ export default function ManagerPage() {
       ).join("");
 
     setMerkleRoot(newRoot);
-    setAnchorTime(t("भर्खरै सिल गरियो", "Just now (Anchored)"));
+    setAnchorTime(res.data?.batch_date || t("भर्खरै सिल गरियो", "Just now (Anchored)"));
+    await syncBackendState();
     setActionNotice(
       t(
-        `✓ दिन-अन्त्य क्लोज सफल! नयाँ मर्कल रुट: ${newRoot.slice(0, 18)}...`,
-        `✓ Day-End Close complete! Sealed Merkle Root: ${newRoot.slice(0, 18)}...`
+        `✓ दिन-अन्त्य क्लोज सफल (${res.data?.batch_date || "Anchored"})! मर्कल रुट: ${newRoot.slice(0, 18)}...`,
+        `✓ Day-End Close complete (${res.data?.batch_date || "Anchored"})! Sealed Merkle Root: ${newRoot.slice(0, 18)}...`
       )
     );
     setClosingDay(false);
@@ -932,7 +1119,7 @@ export default function ManagerPage() {
         )}
 
         {/* 6 LIVE KPI CARDS (INCLUDING COOP FRAUD PROBABILITY) */}
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div
             className={`rounded-2xl border-2 p-4 ${FINANCE_THEME.incomeBg} ${FINANCE_THEME.incomeBorder}`}
           >
@@ -1231,7 +1418,7 @@ export default function ManagerPage() {
                 )}
 
                 <datalist id="verified-members-list">
-                  {verifiedMembers.map((m) => (
+                  {effectiveMembers.map((m) => (
                     <option
                       key={m.member_id}
                       value={m.member_id}
@@ -1247,7 +1434,13 @@ export default function ManagerPage() {
                     </label>
                     <select
                       value={txType}
-                      onChange={(e) => setTxType(e.target.value as TxType)}
+                      onChange={(e) => {
+                        const next = e.target.value as TxType;
+                        setTxType(next);
+                        if (next !== "LOAN_DISBURSEMENT") {
+                          setGuarantorRole("NONE");
+                        }
+                      }}
                       className="w-full rounded-xl border-2 border-[#1F3D61]/50 bg-white px-3.5 py-2.5 text-sm font-bold text-[#0C2641]"
                     >
                       <option value="DEPOSIT">
@@ -1655,13 +1848,16 @@ export default function ManagerPage() {
                     )}
                   </h2>
                   <span className="rounded-full border border-[#C09840] bg-[#FDF8EC] px-2.5 py-0.5 text-xs font-extrabold text-[#0C2641]">
-                    {localizeDigits(ledgerTxs.length, lang)}{" "}
+                    {localizeDigits(
+                      backendState ? backendState.total_ledger_count : activeLedgerTxs.length,
+                      lang
+                    )}{" "}
                     {t("रेकर्ड", "Rows")}
                   </span>
                 </div>
 
                 <div className="max-h-[620px] space-y-3 overflow-y-auto pr-1">
-                  {ledgerTxs.map((tx) => {
+                  {activeLedgerTxs.map((tx) => {
                     const isInflow =
                       tx.transaction_type === "DEPOSIT" ||
                       tx.transaction_type === "LOAN_REPAYMENT";

@@ -3,13 +3,15 @@ import base64
 import hashlib
 import os
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import rfc8785
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_roles
@@ -28,7 +30,7 @@ from app.ledger.anchor import (
 from app.ledger.merkle import build_proof
 from app.ledger.verify import _verify_tsa_token
 from app.ledger.versioned_hash import HASH_VERSION_V2, compute_expanded_hash
-from app.models import LedgerEntry, MerkleAnchor
+from app.models import Cooperative, LedgerEntry, Loan, LoanRepayment, Member, MerkleAnchor
 
 router = APIRouter(tags=["ledger audit"])
 DEMO_TAMPER_ACTIVE = False
@@ -310,11 +312,72 @@ async def simulate_dba_tamper(
     }
 
 
+FEATURED_DEMO_BALANCES = {
+    UUID("bbbb0002-0000-4000-8000-000000000002"): (50_000_000, 0, 5_000_000),
+    UUID("bbbb0014-0000-4000-8000-000000000014"): (10_000_000, 1_500_000, 1_000_000),
+    UUID("bbbb0021-0000-4000-8000-000000000021"): (18_000_000, 0, 1_500_000),
+    UUID("bbbb0031-0000-4000-8000-000000000031"): (8_500_000, 35_000_000, 1_000_000),
+    UUID("bbbb0037-0000-4000-8000-000000000037"): (24_000_000, 0, 2_000_000),
+    UUID("bbbb0042-0000-4000-8000-000000000042"): (62_000_000, 0, 2_500_000),
+    UUID("bbbb0088-0000-4000-8000-000000000088"): (4_500_000, 10_000_000, 500_000),
+}
+
+
 @router.post("/demo/reset")
 async def reset_demo(
+    reset_balances: bool = False,
     user: dict = Depends(require_roles(["MANAGER", "AAMA_ADMIN"])),
+    db: AsyncSession = Depends(get_db),
 ):
     global DEMO_TAMPER_ACTIVE
     _require_demo_mode()
     DEMO_TAMPER_ACTIVE = False
+    if reset_balances:
+        coop_id = user["coop_id"]
+        await set_tenant_context(db, coop_id)
+        coop = (
+            await db.execute(select(Cooperative).where(Cooperative.coop_id == coop_id))
+        ).scalar_one_or_none()
+        members = (
+            await db.execute(select(Member).where(Member.coop_id == coop_id))
+        ).scalars().all()
+        for m in members:
+            if m.member_id in FEATURED_DEMO_BALANCES:
+                sav, debt, share = FEATURED_DEMO_BALANCES[m.member_id]
+                m.regular_savings_paisa = sav
+                m.active_debt_paisa = debt
+                m.share_capital_paisa = share
+        try:
+            async with db.begin_nested():
+                for mid, (_sav, target_debt, _share) in FEATURED_DEMO_BALANCES.items():
+                    member_loans = (
+                        await db.execute(
+                            select(Loan)
+                            .where(Loan.coop_id == coop_id, Loan.borrower_id == mid)
+                            .order_by(Loan.created_at.asc())
+                        )
+                    ).scalars().all()
+                    if not member_loans:
+                        continue
+                    kept_loan = member_loans[0] if target_debt > 0 else None
+                    drop_ids = [
+                        ln.loan_id for ln in member_loans if kept_loan is None or ln.loan_id != kept_loan.loan_id
+                    ]
+                    if drop_ids:
+                        await db.execute(
+                            delete(LoanRepayment).where(LoanRepayment.loan_id.in_(drop_ids))
+                        )
+                        await db.execute(delete(Loan).where(Loan.loan_id.in_(drop_ids)))
+                    if kept_loan is not None:
+                        kept_loan.principal_paisa = target_debt
+        except Exception:
+            pass
+        if coop is not None:
+            total_dep = sum(int(m.regular_savings_paisa or 0) for m in members)
+            coop.total_deposits_paisa = total_dep
+            coop.liquid_reserve_paisa = (total_dep * 25) // 100
+            if coop.tenant_type == "SACCOS":
+                coop.npl_pct = Decimal("3.10")
+        await db.commit()
+        return {"status": "RESET", "message": "Demo tamper flag cleared and demo balances restored."}
     return {"status": "RESET", "message": "Demo tamper simulation cleared."}

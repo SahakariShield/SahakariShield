@@ -21,7 +21,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ne">
+    <html lang="ne" className="notranslate" translate="no">
       <body
         className={`${devanagari.className} bg-[#F8F5EE] text-stone-900 antialiased`}
       >

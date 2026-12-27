@@ -2,6 +2,7 @@
 import base64
 import binascii
 import json
+from datetime import timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,7 +15,7 @@ from app.core.db import get_db
 from app.member.credit import get_credit_eligibility
 from app.member.exposure import get_member_exposure
 from app.member.payroll import verify_niural_proof
-from app.models import Cooperative, Member
+from app.models import Cooperative, LedgerEntry, Member
 
 router = APIRouter(prefix="/member", tags=["member"])
 MEMBER_ROLES = ["DEPOSITOR", "MANAGER", "AAMA_ADMIN"]
@@ -50,7 +51,7 @@ async def exposure(
     db: AsyncSession = Depends(get_db),
 ):
     result = await get_member_exposure(user, db)
-    member, _coop = await _member_and_coop(user, db)
+    member, coop = await _member_and_coop(user, db)
     exposure_paisa = int(result["capital_exposure_paisa"])
     net_cushion = max(0, exposure_paisa - int(member.active_debt_paisa))
     equity_pct = (
@@ -58,10 +59,61 @@ async def exposure(
         if exposure_paisa
         else Decimal("0.00")
     )
+    recent_rows = (
+        await db.execute(
+            select(LedgerEntry)
+            .where(
+                LedgerEntry.coop_id == user["coop_id"],
+                LedgerEntry.member_id == member.member_id,
+            )
+            .order_by(LedgerEntry.seq_no.desc())
+            .limit(40)
+        )
+    ).scalars().all()
+    m_str = str(member.member_id).lower()
+    m_code = (
+        f"M{m_str[4:8]}"
+        if m_str.startswith("bbbb") and m_str[8:32] == "-0000-4000-8000-00000000" and m_str[4:8] == m_str[32:36]
+        else m_str
+    )
+    recent_entries = [
+        {
+            "id": row.transaction_id,
+            "coop_slug": coop.slug,
+            "timestamp": (
+                (row.created_at + timedelta(hours=5, minutes=45)).strftime("%b %d, %I:%M %p NST")
+                if row.created_at
+                else row.business_date.isoformat()
+            ),
+            "member_id": m_code,
+            "member_name": member.full_name_en or member.full_name,
+            "transaction_type": row.entry_type,
+            "payment_channel": "CONNECT_IPS" if row.channel == "CONNECTIPS" else row.channel,
+            "amount_paisa": int(row.amount_paisa),
+            "reference_no": row.reference_no,
+            "purpose": row.purpose,
+            "guarantor_role": row.guarantor_role or "NONE",
+            "status": "COMMITTED",
+        }
+        for row in recent_rows
+        if row.entry_type in {"DEPOSIT", "WITHDRAWAL", "LOAN_DISBURSEMENT", "LOAN_REPAYMENT"}
+    ]
+    coop_deposits = int(getattr(coop, "total_deposits_paisa", 0) or 0)
+    coop_reserve = int(getattr(coop, "liquid_reserve_paisa", 0) or 0)
+    coop_liq_pct = round((coop_reserve * 100.0) / coop_deposits, 2) if coop_deposits > 0 else 0.0
     return {
         **result,
         "active_debt_paisa": int(member.active_debt_paisa),
+        "share_capital_paisa": int(member.share_capital_paisa),
         "equity_cushion_pct": str(equity_pct),
+        "recent_entries": recent_entries,
+        "coop_stats": {
+            "total_deposits_paisa": coop_deposits,
+            "primary_capital_paisa": int(coop.primary_capital_paisa or 0),
+            "liquid_reserve_paisa": coop_reserve,
+            "liquidity_pct": coop_liq_pct,
+            "npl_pct": float(coop.npl_pct) if coop.npl_pct is not None else 0.0,
+        },
         "slices": [
             {"key": "savings", "amount_paisa": int(member.regular_savings_paisa)},
             {"key": "capital_exposure", "amount_paisa": exposure_paisa},

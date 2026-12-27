@@ -124,6 +124,16 @@ export default function MemberDashboardPage() {
   const [apiSavingsOverride, setApiSavingsOverride] = useState<number | null>(
     null
   );
+  const [apiDebtOverride, setApiDebtOverride] = useState<number | null>(null);
+  const [apiShareOverride, setApiShareOverride] = useState<number | null>(null);
+  const [apiRecentEntries, setApiRecentEntries] = useState<LiveTransaction[] | null>(null);
+  const [apiCoopStats, setApiCoopStats] = useState<{
+    total_deposits_paisa: number;
+    primary_capital_paisa: number;
+    liquid_reserve_paisa: number;
+    liquidity_pct: number;
+    npl_pct: number;
+  } | null>(null);
   const [statementLang, setStatementLang] = useState<StatementLang>(lang);
   const [coopModalOpen, setCoopModalOpen] = useState(false);
 
@@ -142,28 +152,55 @@ export default function MemberDashboardPage() {
     const auth = getAuth();
     setSession(auth);
 
+    const fetchExposure = () => {
+      apiFetch<{
+        member_savings_paisa?: number;
+        total_savings_paisa?: number;
+        active_debt_paisa?: number;
+        share_capital_paisa?: number;
+        recent_entries?: LiveTransaction[];
+        coop_stats?: {
+          total_deposits_paisa: number;
+          primary_capital_paisa: number;
+          liquid_reserve_paisa: number;
+          liquidity_pct: number;
+          npl_pct: number;
+        };
+      }>("/member/me/exposure").then((res) => {
+        if (!res.ok || !res.data) return;
+        const val =
+          typeof res.data.member_savings_paisa === "number"
+            ? res.data.member_savings_paisa
+            : typeof res.data.total_savings_paisa === "number"
+            ? res.data.total_savings_paisa
+            : null;
+        if (val !== null) {
+          setApiSavingsOverride(val);
+        }
+        if (typeof res.data.active_debt_paisa === "number") {
+          setApiDebtOverride(res.data.active_debt_paisa);
+        }
+        if (typeof res.data.share_capital_paisa === "number") {
+          setApiShareOverride(res.data.share_capital_paisa);
+        }
+        if (Array.isArray(res.data.recent_entries)) {
+          setApiRecentEntries(res.data.recent_entries);
+        }
+        if (res.data.coop_stats) {
+          setApiCoopStats(res.data.coop_stats);
+        }
+      });
+    };
+
     const syncLedger = () => {
       setAllMembers(getAllVerifiedMembers());
       setLiveTxs(getLiveTransactions());
+      fetchExposure();
     };
     syncLedger();
     const unsub = subscribeLiveLedger(syncLedger);
 
     buildDemoVerifiedReceipt().then(setReceiptBundle);
-
-    apiFetch<{ member_savings_paisa?: number; total_savings_paisa?: number }>(
-      "/member/me/exposure"
-    ).then((res) => {
-      const val =
-        typeof res.data?.member_savings_paisa === "number"
-          ? res.data.member_savings_paisa
-          : typeof res.data?.total_savings_paisa === "number"
-          ? res.data.total_savings_paisa
-          : null;
-      if (res.ok && val !== null) {
-        setApiSavingsOverride(val);
-      }
-    });
 
     return unsub;
   }, []);
@@ -173,29 +210,44 @@ export default function MemberDashboardPage() {
 
   const activeMember = resolveSessionMember(session);
   const isFreshAccount = Boolean(activeMember.is_fresh_signup);
-  const effectiveBaseSavings =
-    apiSavingsOverride !== null
-      ? apiSavingsOverride
-      : activeMember.base_savings_paisa;
-  const shareAssetPaisa = activeMember.share_capital_paisa;
+  const shareAssetPaisa =
+    apiShareOverride !== null ? apiShareOverride : activeMember.share_capital_paisa;
   const equityCushionPct = 14.2;
 
-  const memberLive = computeMemberLiveBalances(
+  const localMemberLive = computeMemberLiveBalances(
     activeMember.member_id,
-    effectiveBaseSavings,
+    activeMember.base_savings_paisa,
     activeMember.base_debt_paisa,
     liveTxs
   );
 
-  const coopLiveStats = useMemo(
-    () =>
-      computeCoopLiveStats(
-        coop.stats.total_deposits_paisa,
-        coop.stats.liquidity_pct,
-        liveTxs
-      ),
-    [coop.stats.total_deposits_paisa, coop.stats.liquidity_pct, liveTxs]
-  );
+  // Use live PostgreSQL balances & passbook entries directly when online
+  const memberLive = {
+    savingsPaisa:
+      apiSavingsOverride !== null
+        ? apiSavingsOverride
+        : localMemberLive.savingsPaisa,
+    debtPaisa:
+      apiDebtOverride !== null ? apiDebtOverride : localMemberLive.debtPaisa,
+    memberHistory:
+      apiRecentEntries !== null ? apiRecentEntries : localMemberLive.memberHistory,
+  };
+
+  const coopLiveStats = useMemo(() => {
+    if (apiCoopStats) {
+      return {
+        depositsPaisa: apiCoopStats.total_deposits_paisa,
+        liquidReservePaisa: apiCoopStats.liquid_reserve_paisa,
+        liquidityPct: apiCoopStats.liquidity_pct,
+        newLoansDisbursedPaisa: 0,
+      };
+    }
+    return computeCoopLiveStats(
+      coop.stats.total_deposits_paisa,
+      coop.stats.liquidity_pct,
+      liveTxs
+    );
+  }, [apiCoopStats, coop.stats.total_deposits_paisa, coop.stats.liquidity_pct, liveTxs]);
 
   // Silent background Isolation Forest + Collusion Graph safety check
   const safetyCheck = useMemo(() => {

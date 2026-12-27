@@ -176,9 +176,9 @@ export default function PortalHeader() {
               )}
 
               <Link
-                href={`/c/${coop.slug}`}
-                title={t("सहकारी प्रवेश पृष्ठ", "Cooperative Sign In")}
-                className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-[#C09840] bg-gradient-to-br from-[#C09840] to-[#8C6A23] text-lg font-extrabold text-[#0C2641] shadow-xs"
+                href="/"
+                title={t("मुख्य पृष्ठमा जानुहोस्", "Go to Main Page")}
+                className="notranslate flex h-11 w-11 items-center justify-center rounded-full border-2 border-[#C09840] bg-gradient-to-br from-[#C09840] to-[#8C6A23] text-lg font-extrabold text-[#0C2641] shadow-xs transition hover:scale-105"
               >
                 {coop.logo_mark}
               </Link>
