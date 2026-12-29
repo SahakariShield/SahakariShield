@@ -226,8 +226,8 @@ SahakariShield/
 
 ## Team Fourth Dimension
 
-| Member | GitHub | Core Ownership |
-| :--- | :--- | :--- |
+| Member | GitHub |
+| :--- | :--- |
 | **Gautam Adhikari** | `@gautamgg3` |
 | **Namit Kharel** | `@namit-kharl-ku` |
 | **Omraj Khadka** | `@k34130338-crypto` |
