@@ -228,7 +228,7 @@ SahakariShield/
 
 | Member | GitHub | Core Ownership |
 | :--- | :--- | :--- |
-| **Gautam Adhikari** | `@gautamgg3` | Tamper-Evident Ledger, RFC 8785 Hash Chain, Merkle Trees, RFC 3161 TSA Anchoring & Tamper Verification |
-| **Namit Kharel** | `@namit-kharl-ku` | Tier-1 Statutory Compliance Policy Engine, Tier-2 ML Anomaly Detection & Collusion Graph |
-| **Omraj Khadka** | `@k34130338-crypto` | Next.js 15 Bilingual Role Portals, Live Dashboards, React Flow / Recharts & Offline Receipt Verifier |
-| **Rijwan Miya** | `@hellorijwan2007-tech` | FastAPI Backend, PostgreSQL 16 Multi-Tenant Schema/RLS, Bank Recon, Exports & Integration |
+| **Gautam Adhikari** | `@gautamgg3` |
+| **Namit Kharel** | `@namit-kharl-ku` |
+| **Omraj Khadka** | `@k34130338-crypto` |
+| **Rijwan Miya** | `@hellorijwan2007-tech` |
